@@ -16,6 +16,10 @@
 	  Category:CreateConfigModule() adds a ready-made Save / Load / Delete panel. Library.new({ SaveFolder = "MyHub" })
 	- Size: Library.new({ Scale = 1.02 }) scales every size and text (default 1.02)
 	- Performance: Library.new({ Shadows = false }) disables every UIShadow (cheapest big win on low-end clients)
+	- Conditional settings: add ShowWhen to ANY option (Toggle, Slider, Dropdown, ColorPicker, Keybind, TextBox, Button, Label)
+	  ShowWhen = { Option = "Mode", Value = "Shuffle" }  -- Value can be a list, Not = true inverts
+	  ShowWhen = function(flags) return flags["Mode"] == "Shuffle" end
+	  option:SetVisible(bool) hides/shows a row by hand. Empty settings boxes hide themselves.
 ]]
 
 ---------------------------------------------------------------------
@@ -62,8 +66,8 @@ local Theme = {
 	Warning = Color3.fromRGB(235, 170, 40),
 	Error = Color3.fromRGB(220, 60, 60),
 	Text = Color3.fromRGB(255, 255, 255),
-	SubText = Color3.fromRGB(185, 185, 185),
-	Font = Enum.Font.BuilderSans,
+	SubText = Color3.fromRGB(215, 215, 215),
+	Font = Enum.Font.BuilderSansMedium,
 	FontBold = Enum.Font.BuilderSansBold,
 	PanelWidth = 240,
 	PanelMaxHeight = 420,
@@ -181,7 +185,7 @@ local function newText(props)
 	local base = {
 		BackgroundTransparency = 1,
 		Font = Theme.Font,
-		TextSize = S(16),
+		TextSize = S(17),
 		TextColor3 = Theme.Text,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		Text = "",
@@ -451,7 +455,7 @@ function Library:_buildTooltip()
 	})
 	shadow(tip, S(12), S(4), 0.5)
 	local tipLabel = newText({
-		TextSize = S(14),
+		TextSize = S(15),
 		TextWrapped = true,
 		AutomaticSize = Enum.AutomaticSize.XY,
 		Size = UDim2.fromOffset(0, 0),
@@ -770,7 +774,7 @@ function Library:Notify(o)
 	})
 	newText({
 		Text = o.Text or "",
-		TextSize = S(15),
+		TextSize = S(16),
 		TextColor3 = Theme.SubText,
 		TextWrapped = true,
 		TextYAlignment = Enum.TextYAlignment.Top,
@@ -1026,8 +1030,8 @@ local function optionButton(parent, name, order, height, text)
 		BackgroundColor3 = Theme.Option,
 		AutoButtonColor = false,
 		Text = text or "",
-		Font = Theme.Font,
-		TextSize = S(16),
+		Font = Theme.FontBold,
+		TextSize = S(17),
 		TextColor3 = Theme.Text,
 		Size = UDim2.new(1, 0, 0, S(height or 32)),
 		LayoutOrder = order,
@@ -1044,7 +1048,7 @@ local function addBindRow(module, name, get, set, description)
 
 	newText({
 		Text = name,
-		TextColor3 = Theme.SubText,
+		TextColor3 = Theme.Text,
 		Position = UDim2.fromOffset(S(10), 0),
 		Size = UDim2.new(0.5, 0, 1, 0),
 		Parent = btn,
@@ -1096,6 +1100,7 @@ function Category:CreateModule(opts)
 		Order = 0,
 		Options = {},
 		AccentPaints = {}, -- functions that repaint accent-coloured options
+		Items = {}, -- every settings row (for ShowWhen / empty-settings handling)
 	}, Module)
 
 	module.Flags = { Enabled = false }
@@ -1140,7 +1145,8 @@ function Category:CreateModule(opts)
 
 	local nameLabel = newText({
 		Text = module.Name,
-		TextSize = S(18),
+		Font = Theme.FontBold,
+		TextSize = S(19),
 		TextColor3 = Theme.SubText,
 		TextTruncate = Enum.TextTruncate.AtEnd,
 		Position = UDim2.fromOffset(S(10), 0),
@@ -1199,6 +1205,8 @@ function Category:CreateModule(opts)
 	module.Container = container
 	module.Button = button
 	module.Settings = settings
+	module.Arrow = arrow
+	module.BindPill = bindPill
 
 	function module:Toggle(state)
 		if state == nil then
@@ -1213,8 +1221,8 @@ function Category:CreateModule(opts)
 
 	function module:SetExpanded(state)
 		self.Expanded = state
-		settings.Visible = state
 		arrow.Rotation = state and 90 or 0
+		self:_refreshSettings()
 		lib:_hideTip()
 		if state then
 			self:_applyAccent() -- options skip accent updates while collapsed
@@ -1286,6 +1294,72 @@ end
 ---------------------------------------------------------------------
 -- Module options (every option accepts Description for a tooltip)
 ---------------------------------------------------------------------
+-- Registers a settings row so ShowWhen / SetVisible can hide it, and so the
+-- settings box hides itself when nothing inside it is visible.
+function Module:_addItem(root, showWhen, option)
+	local module = self
+	local item = { Root = root, ShowWhen = showWhen, Hidden = false }
+	table.insert(self.Items, item)
+	if option then
+		option.Item = item
+		function option:SetVisible(state)
+			item.Hidden = not state
+			module:_refreshSettings()
+		end
+	end
+	self:_refreshSettings()
+	return item
+end
+
+-- ShowWhen = { Option = "Mode", Value = "Shuffle" }   (Value may be a list; Not = true inverts)
+-- ShowWhen = function(flags) return flags["Mode"] == "Shuffle" end
+function Module:_evalCondition(cond)
+	if typeof(cond) == "function" then
+		local ok, result = pcall(cond, self.Flags)
+		return ok and result and true or false
+	end
+	if type(cond) ~= "table" then
+		return true
+	end
+	local current = self.Flags[cond.Option]
+	local want = cond.Value
+	local match = false
+	if type(want) == "table" then
+		for _, value in ipairs(want) do
+			if value == current then
+				match = true
+				break
+			end
+		end
+	else
+		match = current == want
+	end
+	if cond.Not then
+		match = not match
+	end
+	return match
+end
+
+function Module:_refreshSettings()
+	local visibleCount = 0
+	for _, item in ipairs(self.Items) do
+		local show = not item.Hidden
+		if show and item.ShowWhen ~= nil then
+			show = self:_evalCondition(item.ShowWhen)
+		end
+		if item.Root.Visible ~= show then
+			item.Root.Visible = show
+		end
+		if show then
+			visibleCount += 1
+		end
+	end
+	local hasItems = #self.Items > 0
+	self.Arrow.Visible = hasItems -- no settings = no arrow
+	self.BindPill.Position = UDim2.new(1, -(hasItems and S(30) or S(10)), 0.5, 0)
+	self.Settings.Visible = self.Expanded and visibleCount > 0 -- no empty box
+end
+
 function Module:CreateToggle(o)
 	local module = self
 	local lib = self.Library
@@ -1296,6 +1370,7 @@ function Module:CreateToggle(o)
 	btn.BackgroundColor3 = state and Theme.On or Theme.Option
 	local label = newText({
 		Text = o.Name,
+		Font = state and Theme.FontBold or Theme.Font,
 		TextColor3 = state and Theme.Text or Theme.SubText,
 		Position = UDim2.fromOffset(S(10), 0),
 		Size = UDim2.new(1, -S(20), 1, 0),
@@ -1322,6 +1397,8 @@ function Module:CreateToggle(o)
 		module.Flags[o.Name] = v
 		fx.Refresh()
 		label.TextColor3 = v and Theme.Text or Theme.SubText
+		label.Font = v and Theme.FontBold or Theme.Font
+		module:_refreshSettings()
 		if not silent then
 			safeCall(o.Callback, v)
 		end
@@ -1331,6 +1408,7 @@ function Module:CreateToggle(o)
 		option:Set(not option.Value)
 	end)
 	lib:AddTooltip(btn, o.Description)
+	self:_addItem(fx.Wrapper, o.ShowWhen, option)
 
 	if state then
 		task.defer(safeCall, o.Callback, state)
@@ -1362,8 +1440,9 @@ function Module:CreateSlider(o)
 		Parent = frame,
 	})
 	local valueLabel = newText({
-		TextSize = S(14),
-		TextColor3 = Theme.SubText,
+		Font = Theme.FontBold,
+		TextSize = S(16),
+		TextColor3 = Theme.Text,
 		TextXAlignment = Enum.TextXAlignment.Right,
 		Position = UDim2.new(0.5, 0, 0, 0),
 		Size = UDim2.new(0.5, -S(4), 0, S(26)),
@@ -1420,6 +1499,7 @@ function Module:CreateSlider(o)
 		end
 		self.Value = v
 		module.Flags[o.Name] = v
+		module:_refreshSettings()
 		render()
 		if not silent then
 			safeCall(o.Callback, v)
@@ -1441,6 +1521,7 @@ function Module:CreateSlider(o)
 	end)
 
 	lib:AddTooltip(hit, o.Description)
+	self:_addItem(frame, o.ShowWhen, option)
 
 	render()
 	task.defer(safeCall, o.Callback, option.Value)
@@ -1465,7 +1546,8 @@ function Module:CreateDropdown(o)
 	local head = optionButton(frame, o.Name, 1, 32)
 	hoverFx(head, optionColor)
 	local headText = newText({
-		TextColor3 = Theme.SubText,
+		Font = Theme.FontBold,
+		TextColor3 = Theme.Text,
 		Position = UDim2.fromOffset(S(10), 0),
 		Size = UDim2.new(1, -S(34), 1, 0),
 		Parent = head,
@@ -1496,6 +1578,7 @@ function Module:CreateDropdown(o)
 	function option:Set(v, silent)
 		self.Value = v
 		module.Flags[o.Name] = v
+		module:_refreshSettings()
 		headText.Text = o.Name .. ": " .. tostring(v)
 		if not silent then
 			safeCall(o.Callback, v)
@@ -1508,7 +1591,7 @@ function Module:CreateDropdown(o)
 			AutoButtonColor = false,
 			Text = tostring(opt),
 			Font = Theme.Font,
-			TextSize = S(15),
+			TextSize = S(16),
 			TextColor3 = Theme.Text,
 			Size = UDim2.new(1, 0, 0, S(28)),
 			LayoutOrder = i,
@@ -1525,6 +1608,7 @@ function Module:CreateDropdown(o)
 		list.Visible = not list.Visible
 	end)
 	self.Library:AddTooltip(head, o.Description)
+	self:_addItem(frame, o.ShowWhen, option)
 
 	option:Set(selected, true)
 	task.defer(safeCall, o.Callback, selected)
@@ -1553,7 +1637,7 @@ function Module:CreateColorPicker(o)
 	local head = optionButton(frame, o.Name, 1, 32)
 	newText({
 		Text = o.Name,
-		TextColor3 = Theme.SubText,
+		TextColor3 = Theme.Text,
 		Position = UDim2.fromOffset(S(10), 0),
 		Size = UDim2.new(1, -S(60), 1, 0),
 		Parent = head,
@@ -1648,6 +1732,7 @@ function Module:CreateColorPicker(o)
 	local function commit(silent)
 		option.Value = Color3.fromHSV(h, s, v)
 		module.Flags[o.Name] = option.Value
+		module:_refreshSettings()
 		render()
 		if not silent then
 			safeCall(o.Callback, option.Value)
@@ -1690,6 +1775,8 @@ function Module:CreateColorPicker(o)
 	end)
 	lib:AddTooltip(head, o.Description)
 
+	self:_addItem(frame, o.ShowWhen, option)
+
 	function option:Set(color, silent)
 		h, s, v = color:ToHSV()
 		commit(silent)
@@ -1714,10 +1801,12 @@ function Module:CreateKeybind(o)
 	local function set(key)
 		option.Value = key
 		module.Flags[o.Name] = key
+		module:_refreshSettings()
 		safeCall(o.OnChange, key)
 	end
 
-	local _, keyLabel = addBindRow(module, o.Name, get, set, o.Description)
+	local bindBtn, keyLabel = addBindRow(module, o.Name, get, set, o.Description)
+	module:_addItem(bindBtn.Parent, o.ShowWhen, option) -- bindBtn.Parent = hover wrapper
 	table.insert(module.Library.Binds, {
 		Get = get,
 		Fire = function()
@@ -1757,7 +1846,7 @@ function Module:CreateTextBox(o)
 		PlaceholderColor3 = Theme.SubText,
 		TextColor3 = Theme.Text,
 		Font = Theme.Font,
-		TextSize = S(15),
+		TextSize = S(16),
 		ClearTextOnFocus = false,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		Position = UDim2.fromOffset(0, S(26)),
@@ -1771,6 +1860,7 @@ function Module:CreateTextBox(o)
 	box.FocusLost:Connect(function(enter)
 		option.Value = box.Text
 		module.Flags[o.Name] = box.Text
+		module:_refreshSettings()
 		safeCall(o.Callback, box.Text, enter)
 	end)
 	function option:Set(text)
@@ -1780,13 +1870,15 @@ function Module:CreateTextBox(o)
 	end
 
 	self.Library:AddTooltip(box, o.Description)
+	self:_addItem(frame, o.ShowWhen, option)
 	self.Options[o.Name] = option
 	return option
 end
 
 function Module:CreateButton(o)
 	local btn = optionButton(self.Settings, o.Name, self:_nextOrder(), 32, o.Name)
-	hoverFx(btn, optionColor)
+	local fx = hoverFx(btn, optionColor)
+	self:_addItem(fx.Wrapper, o.ShowWhen)
 	btn.MouseButton1Click:Connect(function()
 		safeCall(o.Callback)
 	end)
@@ -1794,10 +1886,11 @@ function Module:CreateButton(o)
 	return btn
 end
 
-function Module:CreateLabel(text)
-	return newText({
+-- CreateLabel(text, { ShowWhen = ... })
+function Module:CreateLabel(text, o)
+	local label = newText({
 		Text = text,
-		TextSize = S(14),
+		TextSize = S(15),
 		TextColor3 = Theme.SubText,
 		TextWrapped = true,
 		AutomaticSize = Enum.AutomaticSize.Y,
@@ -1805,6 +1898,8 @@ function Module:CreateLabel(text)
 		LayoutOrder = self:_nextOrder(),
 		Parent = self.Settings,
 	})
+	self:_addItem(label, o and o.ShowWhen)
+	return label
 end
 
 ---------------------------------------------------------------------
@@ -2044,7 +2139,7 @@ function Category:CreateConfigModule(opts)
 	local module = self:CreateModule({
 		Name = opts.Name or "Configs",
 		Description = "Save and load your settings. Nothing is saved automatically.",
-		Expanded = true,
+		Expanded = opts.Expanded == true, -- collapsed by default
 	})
 	module.NoSave = true -- the config panel itself is never part of a config
 
@@ -2067,7 +2162,6 @@ function Category:CreateConfigModule(opts)
 			refresh()
 		end,
 	})
-
 	module:CreateButton({
 		Name = "Load",
 		Description = "Applies the named config to the UI.",
@@ -2075,7 +2169,6 @@ function Category:CreateConfigModule(opts)
 			lib:LoadConfig(nameBox.Value)
 		end,
 	})
-
 	module:CreateButton({
 		Name = "Delete",
 		Description = "Deletes the named config file.",
@@ -2084,16 +2177,14 @@ function Category:CreateConfigModule(opts)
 			refresh()
 		end,
 	})
-
 	module:CreateButton({
 		Name = "Refresh List",
 		Description = "Re-reads the saved configs.",
 		Callback = refresh,
 	})
-
 	refresh()
-
 	return module
 end
+
 
 return Library
