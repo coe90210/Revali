@@ -1,12 +1,12 @@
 --[[
-	Revali Gui Library
+	Revali Gui Library (optimized)
   AI GUIDE: (Ignore)
 	- Category panels sit in a UIListLayout (centered, top of screen)
 	  * drag by the title (snaps to other panels when close)
 	  * right click the title to collapse / expand the panel
 	- Left click a module = toggle | Right click = expand/collapse settings
 	- Click the little bind pill on a module, then press a key (Esc/Backspace clears)
-	- Settings: Toggle, Slider, Dropdown, Keybind, TextBox, Button, Label
+	- Settings: Toggle, Slider, Dropdown, Keybind, TextBox, Button, Label, ColorPicker
 	- Notifications (bottom right): UI:Notify({Title, Text, Duration, Type})
 	- Tooltips (instant): add Description = "..." to modules, categories and any option
 	- Accent: Library.new({ AccentColor, AccentColor2, Gradient = true, Rainbow = true, RainbowSpeed = 0.15 })
@@ -14,27 +14,51 @@
 	- Module:CreateColorPicker({ Name, Default = Color3, Callback = function(color) end })
 	- Saving (manual, never automatic): UI:SaveConfig(name) / UI:LoadConfig(name) / UI:DeleteConfig(name) / UI:ListConfigs()
 	  Category:CreateConfigModule() adds a ready-made Save / Load / Delete panel. Library.new({ SaveFolder = "MyHub" })
-	- Size: Library.new({ Scale = 1.02 }) scales every size and text (default 1.05)
+	- Size: Library.new({ Scale = 1.02 }) scales every size and text (default 1.02)
+	- Performance: Library.new({ Shadows = false }) disables every UIShadow (cheapest big win on low-end clients)
 ]]
 
--- # Services
-local cloneref = cloneref or function(obj) return obj end
-local Players = cloneref(game:GetService("Players"))
-local UserInputService = cloneref(game:GetService("UserInputService"))
-local TweenService = cloneref(game:GetService("TweenService"))
-local RunService = cloneref(game:GetService("RunService"))
-local HttpService = cloneref(game:GetService("HttpService"))
+---------------------------------------------------------------------
+-- Services
+---------------------------------------------------------------------
+local cloneref = cloneref or function(obj)
+	return obj
+end
+local function service(name)
+	return cloneref(game:GetService(name))
+end
+
+local Players = service("Players")
+local UserInputService = service("UserInputService")
+local TweenService = service("TweenService")
+local RunService = service("RunService")
+local HttpService = service("HttpService")
+
+---------------------------------------------------------------------
+-- Constants / Theme
+---------------------------------------------------------------------
+local WHITE, BLACK = Color3.new(1, 1, 1), Color3.new(0, 0, 0)
+local RAINBOW_STEP = 1 / 30 -- rainbow repaints at most 30x per second
+
+local DEFAULT_ON = Color3.fromRGB(52, 150, 45)
+local DEFAULT_ON2 = Color3.fromRGB(36, 150, 140)
+local DEFAULT_SCALE = 1.02
+
+local MOUSE1 = Enum.UserInputType.MouseButton1
+local MOUSE_MOVE = Enum.UserInputType.MouseMovement
+local TOUCH = Enum.UserInputType.Touch
 
 -- One consistent palette. Everything below is derived from these values.
 local Theme = {
 	Panel = Color3.fromRGB(24, 24, 24), -- category panels, notifications
 	Module = Color3.fromRGB(40, 40, 40), -- module rows
 	Settings = Color3.fromRGB(30, 30, 30), -- expanded settings container
-	Option = Color3.fromRGB(40, 40, 40), -- every control inside settings (same as Module)
+	Option = Color3.fromRGB(40, 40, 40), -- every control inside settings
 	OptionHover = Color3.fromRGB(52, 52, 52), -- dropdown items
 	Track = Color3.fromRGB(56, 56, 56),
 	Stroke = Color3.fromRGB(52, 52, 52),
-	On = Color3.fromRGB(52, 150, 45),
+	On = DEFAULT_ON,
+	On2 = DEFAULT_ON2,
 	Warning = Color3.fromRGB(235, 170, 40),
 	Error = Color3.fromRGB(220, 60, 60),
 	Text = Color3.fromRGB(255, 255, 255),
@@ -43,7 +67,8 @@ local Theme = {
 	FontBold = Enum.Font.BuilderSansBold,
 	PanelWidth = 240,
 	PanelMaxHeight = 420,
-	Scale = 1.02,
+	Scale = DEFAULT_SCALE,
+	Shadows = true,
 }
 
 -- scales a "base" pixel value by Theme.Scale
@@ -54,18 +79,45 @@ end
 ---------------------------------------------------------------------
 -- Helpers
 ---------------------------------------------------------------------
+local function isPress(input)
+	local t = input.UserInputType
+	return t == MOUSE1 or t == TOUCH
+end
+
+local function isMove(input)
+	local t = input.UserInputType
+	return t == MOUSE_MOVE or t == TOUCH
+end
+
+-- mouse position in the same space as AbsolutePosition (includes the top inset)
+local function pointer(input)
+	if input.UserInputType == TOUCH then
+		return input.Position
+	end
+	return UserInputService:GetMouseLocation()
+end
+
+-- Creates an instance, applies props, parents children, and parents it LAST
+-- (setting Parent last avoids a re-layout per property).
 local function create(class, props, children)
 	local inst = Instance.new(class)
-	for k, v in pairs(props or {}) do
-		if k ~= "Parent" then
-			inst[k] = v
+	local parent
+	if props then
+		for k, v in pairs(props) do
+			if k == "Parent" then
+				parent = v
+			else
+				inst[k] = v
+			end
 		end
 	end
-	for _, child in ipairs(children or {}) do
-		child.Parent = inst
+	if children then
+		for _, child in ipairs(children) do
+			child.Parent = inst
+		end
 	end
-	if props and props.Parent then
-		inst.Parent = props.Parent
+	if parent then
+		inst.Parent = parent
 	end
 	return inst
 end
@@ -90,19 +142,24 @@ local function listLayout(gap)
 	})
 end
 
--- Adds a real UIShadow to a frame. Wrapped in pcall so the script still runs
--- on a client where the UIShadow class isn't available yet.
+-- Adds a real UIShadow. If the class doesn't exist on this client we find out
+-- once, then stop trying (instead of pcall-ing for every single element).
+local ShadowSupported = true
 local function shadow(inst, blur, offset, transparency)
-	local ok, result = pcall(function()
-		local s = Instance.new("UIShadow")
-		s.Color = Color3.new(0, 0, 0)
-		s.BlurRadius = UDim.new(0, blur or S(10))
-		s.Offset = UDim2.fromOffset(0, offset or S(3))
-		s.Transparency = transparency or 0.65
-		s.Parent = inst
-		return s
-	end)
-	return ok and result or nil
+	if not Theme.Shadows or not ShadowSupported then
+		return nil
+	end
+	local ok, s = pcall(Instance.new, "UIShadow")
+	if not ok then
+		ShadowSupported = false
+		return nil
+	end
+	s.Color = BLACK
+	s.BlurRadius = UDim.new(0, blur or S(10))
+	s.Offset = UDim2.fromOffset(0, offset or S(3))
+	s.Transparency = transparency or 0.65
+	s.Parent = inst
+	return s
 end
 
 local function tween(obj, props, time, style)
@@ -133,6 +190,24 @@ local function newText(props)
 		base[k] = v
 	end
 	return create("TextLabel", base)
+end
+
+-- Parents a ScreenGui in the safest place the executor allows.
+local function mountGui(gui)
+	if typeof(gethui) == "function" then
+		local ok, hui = pcall(gethui)
+		if ok and hui and pcall(function()
+			gui.Parent = hui
+		end) and gui.Parent then
+			return
+		end
+	end
+	if pcall(function()
+		gui.Parent = service("CoreGui")
+	end) and gui.Parent then
+		return
+	end
+	gui.Parent = Players.LocalPlayer:WaitForChild("PlayerGui")
 end
 
 -- Hover effect shared by every button: a slight UIScale grow (max 1.05) and a
@@ -167,26 +242,22 @@ local function hoverFx(btn, getRest, noScale, accent)
 		if accent and accent.isOn() and accent.lib.Gradient then
 			grad.Enabled = true
 			grad.Color = accent.lib:_accentSeq(fx.Hover and 0.1 or 0)
-			rest = Color3.new(1, 1, 1) -- the gradient provides the colour
+			rest = WHITE -- the gradient provides the colour
 		else
 			if grad and grad.Enabled then
 				grad.Enabled = false
-				btn.BackgroundColor3 = Theme.On
+				btn.BackgroundColor3 = Theme.On -- start the tween from the accent, not white
 			end
-			rest = fx.Hover and rest:Lerp(Color3.new(1, 1, 1), 0.1) or rest
+			if fx.Hover then
+				rest = rest:Lerp(WHITE, 0.1)
+			end
 		end
-
-		local active -- add next to `local grad = ...`
-
-		-- replace the tail of apply() with:
-		if active then active:Cancel() active = nil end
 		if animate then
-			active = tween(btn, { BackgroundColor3 = rest }, t or 0.12)
+			tween(btn, { BackgroundColor3 = rest }, t or 0.12)
 		else
 			btn.BackgroundColor3 = rest
 		end
 	end
-
 	function fx.Refresh(t)
 		apply(true, t)
 	end
@@ -210,8 +281,16 @@ local function hoverFx(btn, getRest, noScale, accent)
 	return fx
 end
 
+local function optionColor()
+	return Theme.Option
+end
+
+local function optionHoverColor()
+	return Theme.OptionHover
+end
+
 ---------------------------------------------------------------------
--- Library
+-- Classes
 ---------------------------------------------------------------------
 local Library = {}
 Library.__index = Library
@@ -222,37 +301,41 @@ Category.__index = Category
 local Module = {}
 Module.__index = Module
 
+---------------------------------------------------------------------
+-- Library: construction
+---------------------------------------------------------------------
 function Library.new(config)
 	config = config or {}
-	Theme.Scale = config.Scale or Theme.Scale
+	Theme.Scale = config.Scale or DEFAULT_SCALE
+	Theme.Shadows = config.Shadows ~= false
+	-- reset to defaults first so a second Library.new doesn't inherit the last accent
+	Theme.On = config.AccentColor or DEFAULT_ON
+	Theme.On2 = config.AccentColor2 or DEFAULT_ON2
 
 	local self = setmetatable({
 		Flags = {},
 		Categories = {},
 		Binds = {},
 		Connections = {},
+		AccentCallbacks = {},
 		Listening = nil,
+		Drag = nil, -- active drag { Move = fn, End = fn } (only one at a time)
 		ToggleKey = config.ToggleKey or Enum.KeyCode.RightShift,
 		Visible = config.StartVisible ~= false,
 		TipOwner = nil,
-		Dragging = false,
-		AccentCallbacks = {},
 		Rainbow = false,
 		RainbowSpeed = config.RainbowSpeed or 0.15,
 		RainbowConn = nil,
+		AccentDirty = false,
 		TopZ = 1,
 		NotifCount = 0,
 		BlurImage = config.BlurImage or "",
 		BlurTransparency = config.BlurTransparency or 0.45,
+		BaseAccent = Theme.On,
+		BaseAccent2 = Theme.On2,
+		Gradient = config.Gradient == true,
+		Folder = config.SaveFolder or config.Name or "RevaliGui",
 	}, Library)
-
-	-- accent colour (module on-colour, toggles, slider fill)
-	Theme.On = config.AccentColor or Theme.On
-	Theme.On2 = config.AccentColor2 or Color3.fromRGB(36, 150, 140)
-	self.BaseAccent = Theme.On
-	self.BaseAccent2 = Theme.On2
-	self.Gradient = config.Gradient == true
-	self.Folder = config.SaveFolder or config.Name or "RevaliGui"
 
 	local gui = create("ScreenGui", {
 		Name = config.Name or "StyleUI",
@@ -261,30 +344,36 @@ function Library.new(config)
 		DisplayOrder = 999,
 		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 	})
-
-	local parented = false
-	local okHui, hui = pcall(function()
-		return gethui()
-	end)
-	if okHui and hui then
-		parented = pcall(function()
-			gui.Parent = hui
-		end)
-	end
-	if not parented or not gui.Parent then
-		local okCore = pcall(function()
-			gui.Parent = game:GetService("CoreGui")
-		end)
-		if not okCore or not gui.Parent then
-			gui.Parent = Players.LocalPlayer:WaitForChild("PlayerGui")
-		end
-	end
+	mountGui(gui)
 	self.Gui = gui
 
-	-- Blur backdrop (image based, NOT a BlurEffect/UIBlur) --------------
-	local blur
+	self:_buildBackdrop()
+	self:_buildHolders()
+	self:_buildTooltip()
+	self:_connectInput()
+
+	-- Apply initial visibility without waiting for a keypress
+	self:Toggle(self.Visible)
+
+	if config.Rainbow then
+		self:SetRainbow(true, config.RainbowSpeed)
+	end
+
+	if config.StartupNotification ~= false then
+		self:Notify({
+			Title = config.Name or "UI Library",
+			Text = "Press " .. self.ToggleKey.Name .. " to toggle the UI.",
+			Duration = 6,
+		})
+	end
+
+	return self
+end
+
+-- Blur backdrop (image based, NOT a BlurEffect/UIBlur)
+function Library:_buildBackdrop()
 	if self.BlurImage ~= "" then
-		blur = create("ImageLabel", {
+		self.Blur = create("ImageLabel", {
 			Name = "Blur",
 			BackgroundTransparency = 1,
 			Image = self.BlurImage,
@@ -293,21 +382,22 @@ function Library.new(config)
 			Size = UDim2.fromScale(1, 1),
 			ZIndex = 0,
 			Active = false,
-			Parent = gui,
+			Parent = self.Gui,
 		})
 	else
-		blur = create("Frame", {
+		self.Blur = create("Frame", {
 			Name = "Blur",
-			BackgroundColor3 = Color3.fromRGB(0, 0, 0),
+			BackgroundColor3 = BLACK,
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
 			Size = UDim2.fromScale(1, 1),
 			ZIndex = 0,
-			Parent = gui,
+			Parent = self.Gui,
 		})
 	end
-	self.Blur = blur
+end
 
+function Library:_buildHolders()
 	-- Holder: full screen frame, UIListLayout centers the panels at the top
 	local holder = create("Frame", {
 		Name = "Holder",
@@ -315,7 +405,7 @@ function Library.new(config)
 		Size = UDim2.fromScale(1, 1),
 		ZIndex = 1,
 		Visible = false,
-		Parent = gui,
+		Parent = self.Gui,
 	})
 	create("UIListLayout", {
 		FillDirection = Enum.FillDirection.Horizontal,
@@ -328,8 +418,8 @@ function Library.new(config)
 	padding(0, 0, S(70), 0).Parent = holder
 	self.Holder = holder
 
-	-- Notifications (bottom right) -------------------------------------
-	local notifHolder = create("Frame", {
+	-- Notifications (bottom right)
+	self.NotifHolder = create("Frame", {
 		Name = "Notifications",
 		BackgroundTransparency = 1,
 		AnchorPoint = Vector2.new(1, 1),
@@ -337,11 +427,11 @@ function Library.new(config)
 		Size = UDim2.fromOffset(S(285), 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		ZIndex = 5,
-		Parent = gui,
+		Parent = self.Gui,
 	}, { listLayout(S(12)) })
-	self.NotifHolder = notifHolder
+end
 
-	-- Tooltip ------------------------------------------------------------
+function Library:_buildTooltip()
 	local tip = create("Frame", {
 		Name = "Tooltip",
 		BackgroundColor3 = Theme.Panel,
@@ -349,7 +439,7 @@ function Library.new(config)
 		Size = UDim2.fromOffset(0, 0),
 		Visible = false,
 		ZIndex = 100,
-		Parent = gui,
+		Parent = self.Gui,
 	}, {
 		corner(S(7)),
 		padding(S(9), S(9), S(6), S(6)),
@@ -372,7 +462,8 @@ function Library.new(config)
 	self.Tip = tip
 	self.TipLabel = tipLabel
 
-	local function moveTip()
+	local gui = self.Gui
+	function self._moveTip()
 		local mouse = UserInputService:GetMouseLocation()
 		local view = gui.AbsoluteSize
 		local size = tip.AbsoluteSize
@@ -385,23 +476,41 @@ function Library.new(config)
 		end
 		tip.Position = UDim2.fromOffset(x, y)
 	end
-	self._moveTip = moveTip
 
 	-- re-position once the tooltip has measured itself (avoids a 1 frame jump)
 	tip:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
 		if tip.Visible then
-			moveTip()
+			self._moveTip()
 		end
 	end)
+end
 
-	table.insert(self.Connections, UserInputService.InputChanged:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseMovement and tip.Visible then
-			moveTip()
+-- ONE set of global input connections for the whole library. Sliders, colour
+-- pickers and panel dragging all go through Library:_beginDrag instead of each
+-- opening their own InputChanged / InputEnded connections.
+function Library:_connectInput()
+	local conns = self.Connections
+
+	table.insert(conns, UserInputService.InputChanged:Connect(function(input)
+		if not isMove(input) then
+			return
+		end
+		local drag = self.Drag
+		if drag then
+			drag.Move(input)
+		elseif input.UserInputType == MOUSE_MOVE and self.Tip.Visible then
+			self._moveTip()
 		end
 	end))
 
-	-- Global input: rebinding, UI toggle, module/keybind hotkeys
-	table.insert(self.Connections, UserInputService.InputBegan:Connect(function(input, processed)
+	table.insert(conns, UserInputService.InputEnded:Connect(function(input)
+		if self.Drag and isPress(input) then
+			self:_endDrag()
+		end
+	end))
+
+	-- rebinding, UI toggle, module/keybind hotkeys
+	table.insert(conns, UserInputService.InputBegan:Connect(function(input, processed)
 		if input.UserInputType ~= Enum.UserInputType.Keyboard then
 			return
 		end
@@ -414,33 +523,35 @@ function Library.new(config)
 		if processed then
 			return
 		end
-		if input.KeyCode == self.ToggleKey then
+		local key = input.KeyCode
+		if key == self.ToggleKey then
 			self:Toggle()
 			return
 		end
 		for _, bind in ipairs(self.Binds) do
-			if bind.Get() == input.KeyCode then
+			if bind.Get() == key then
 				bind.Fire()
 			end
 		end
 	end))
+end
 
-	-- Apply initial visibility without waiting for a keypress
-	self:Toggle(self.Visible)
-
-	if config.Rainbow then
-		self:SetRainbow(true, config.RainbowSpeed)
+-- Starts a drag. Returns false if another drag is already running.
+function Library:_beginDrag(onMove, onEnd)
+	if self.Drag then
+		return false
 	end
+	self:_hideTip()
+	self.Drag = { Move = onMove, End = onEnd }
+	return true
+end
 
-	if config.StartupNotification ~= false then
-		self:Notify({
-			Title = config.Name or "UI Library",
-			Text = "Press " .. self.ToggleKey.Name .. " to toggle the UI.",
-			Duration = 6,
-		})
+function Library:_endDrag()
+	local drag = self.Drag
+	self.Drag = nil
+	if drag and drag.End then
+		drag.End()
 	end
-
-	return self
 end
 
 function Library:Toggle(state)
@@ -450,6 +561,11 @@ function Library:Toggle(state)
 	self.Visible = state
 	self.Holder.Visible = state
 	self:_hideTip()
+	if not state then
+		self:_endDrag()
+	elseif self.AccentDirty then
+		self:_applyAccent() -- catch up on accent changes made while hidden
+	end
 
 	local blur = self.Blur
 	if blur:IsA("ImageLabel") then
@@ -460,9 +576,14 @@ function Library:Toggle(state)
 end
 
 function Library:Unload()
+	if self.RainbowConn then
+		self.RainbowConn:Disconnect()
+		self.RainbowConn = nil
+	end
 	for _, c in ipairs(self.Connections) do
 		c:Disconnect()
 	end
+	table.clear(self.Connections)
 	self.Gui:Destroy()
 end
 
@@ -473,7 +594,14 @@ function Library:_bindAccent(fn)
 	table.insert(self.AccentCallbacks, fn)
 end
 
+-- Repaints accent-coloured widgets. While the UI is hidden nothing is painted:
+-- we just remember it is dirty and repaint when the UI is shown again.
 function Library:_applyAccent()
+	if not self.Visible then
+		self.AccentDirty = true
+		return
+	end
+	self.AccentDirty = false
 	for _, fn in ipairs(self.AccentCallbacks) do
 		fn()
 	end
@@ -481,17 +609,16 @@ end
 
 -- ColorSequence for the accent (solid colour = both ends the same)
 function Library:_accentSeq(lighten)
-	local w = Color3.new(1, 1, 1)
 	lighten = lighten or 0
-	local a = Theme.On:Lerp(w, lighten)
-	local b = (self.Gradient and Theme.On2 or Theme.On):Lerp(w, lighten)
+	local a = Theme.On:Lerp(WHITE, lighten)
+	local b = (self.Gradient and Theme.On2 or Theme.On):Lerp(WHITE, lighten)
 	return ColorSequence.new(a, b)
 end
 
 -- paints a frame (that owns `grad`, a UIGradient) with the accent
 function Library:_paintAccent(inst, grad)
 	if self.Gradient then
-		inst.BackgroundColor3 = Color3.new(1, 1, 1)
+		inst.BackgroundColor3 = WHITE
 		grad.Enabled = true
 		grad.Color = self:_accentSeq()
 	else
@@ -526,13 +653,21 @@ function Library:SetRainbow(state, speed)
 		self.RainbowSpeed = speed
 	end
 	if self.Rainbow and not self.RainbowConn then
-		self.RainbowConn = RunService.Heartbeat:Connect(function()
+		local accum = 0
+		self.RainbowConn = RunService.Heartbeat:Connect(function(dt)
+			if not self.Visible then
+				return -- nothing to repaint while hidden
+			end
+			accum += dt
+			if accum < RAINBOW_STEP then
+				return
+			end
+			accum = 0
 			local hue = (os.clock() * self.RainbowSpeed) % 1
 			Theme.On = Color3.fromHSV(hue, 0.65, 0.72)
 			Theme.On2 = Color3.fromHSV((hue + 0.15) % 1, 0.65, 0.72)
 			self:_applyAccent()
 		end)
-		table.insert(self.Connections, self.RainbowConn)
 	elseif not self.Rainbow and self.RainbowConn then
 		self.RainbowConn:Disconnect()
 		self.RainbowConn = nil
@@ -554,7 +689,7 @@ function Library:_hideTip(owner)
 end
 
 function Library:_showTip(owner, text)
-	if not self.Visible or self.Dragging then
+	if not self.Visible or self.Drag then
 		return
 	end
 	self.TipOwner = owner
@@ -587,6 +722,7 @@ end
 function Library:Notify(o)
 	o = o or {}
 	local duration = o.Duration or 4
+	local isAlert = o.Type == "Warning" or o.Type == "Error"
 	local accent = Theme.On
 	if o.Type == "Warning" then
 		accent = Theme.Warning
@@ -656,7 +792,7 @@ function Library:Notify(o)
 		Size = UDim2.fromScale(1, 1),
 		Parent = barBack,
 	})
-	if o.Type ~= "Warning" and o.Type ~= "Error" then
+	if not isAlert then
 		self:_paintAccent(bar, create("UIGradient", { Parent = bar }))
 	end
 
@@ -667,11 +803,9 @@ function Library:Notify(o)
 		if not wrapper.Parent then
 			return
 		end
-		local out = tween(shell, { Position = UDim2.fromOffset(offscreen, 0) }, 0.3, Enum.EasingStyle.Quint)
-		out.Completed:Wait()
+		tween(shell, { Position = UDim2.fromOffset(offscreen, 0) }, 0.3, Enum.EasingStyle.Quint).Completed:Wait()
 		if wrapper.Parent then
-			local collapse = tween(wrapper, { Size = UDim2.fromOffset(width, 0) }, 0.15)
-			collapse.Completed:Wait()
+			tween(wrapper, { Size = UDim2.fromOffset(width, 0) }, 0.15).Completed:Wait()
 			wrapper:Destroy()
 		end
 	end)
@@ -681,13 +815,14 @@ end
 -- Category (one draggable panel, e.g. "Combat")
 ---------------------------------------------------------------------
 function Library:CreateCategory(name, description)
+	local lib = self
 	local category = setmetatable({
 		Name = name,
-		Library = self,
+		Library = lib,
 		Modules = {},
 		Collapsed = false,
 	}, Category)
-	table.insert(self.Categories, category)
+	table.insert(lib.Categories, category)
 
 	local panelWidth = S(Theme.PanelWidth)
 	local titleHeight = S(44)
@@ -700,8 +835,8 @@ function Library:CreateCategory(name, description)
 		Name = name .. "Slot",
 		BackgroundTransparency = 1,
 		Size = UDim2.fromOffset(panelWidth, titleHeight),
-		LayoutOrder = #self.Categories,
-		Parent = self.Holder,
+		LayoutOrder = #lib.Categories,
+		Parent = lib.Holder,
 	})
 	local panel = create("Frame", {
 		Name = name,
@@ -723,80 +858,67 @@ function Library:CreateCategory(name, description)
 		Size = UDim2.new(1, 0, 0, titleHeight),
 		Parent = panel,
 	}, { padding(S(16), S(14), 0, 0) })
-	self:AddTooltip(titleBtn, description or "Drag to move. Right click to collapse / expand.")
+	lib:AddTooltip(titleBtn, description or "Drag to move. Right click to collapse / expand.")
 
 	-- Snapping -------------------------------------------------------------
-	-- takes the desired absolute top-left of the dragged panel and returns it
-	-- adjusted so its edges sit flush against any nearby panel
+	-- Takes the desired absolute top-left of the dragged panel and returns it
+	-- adjusted so its edges sit flush against any nearby panel.
+	-- (No per-call table allocations: this runs on every mouse move.)
+	local function pick(value, best, out, candidate)
+		local dist = math.abs(candidate - value)
+		if dist < best then
+			return dist, candidate
+		end
+		return best, out
+	end
+
 	local function snap(x, y, w, h)
 		local bestX, bestY = snapDist, snapDist
 		local outX, outY = x, y
-		for _, other in ipairs(self.Categories) do
+		for _, other in ipairs(lib.Categories) do
 			if other ~= category then
 				local op, os = other.Panel.AbsolutePosition, other.Panel.AbsoluteSize
-				local vOverlap = y < op.Y + os.Y + snapDist and y + h > op.Y - snapDist
-				local hOverlap = x < op.X + os.X + snapDist and x + w > op.X - snapDist
-				if vOverlap then
-					for _, c in ipairs({ op.X + os.X + snapGap, op.X - w - snapGap, op.X, op.X + os.X - w }) do
-						local dist = math.abs(c - x)
-						if dist < bestX then
-							bestX, outX = dist, c
-						end
-					end
+				if y < op.Y + os.Y + snapDist and y + h > op.Y - snapDist then
+					bestX, outX = pick(x, bestX, outX, op.X + os.X + snapGap)
+					bestX, outX = pick(x, bestX, outX, op.X - w - snapGap)
+					bestX, outX = pick(x, bestX, outX, op.X)
+					bestX, outX = pick(x, bestX, outX, op.X + os.X - w)
 				end
-				if hOverlap then
-					for _, c in ipairs({ op.Y + os.Y + snapGap, op.Y - h - snapGap, op.Y, op.Y + os.Y - h }) do
-						local dist = math.abs(c - y)
-						if dist < bestY then
-							bestY, outY = dist, c
-						end
-					end
+				if x < op.X + os.X + snapDist and x + w > op.X - snapDist then
+					bestY, outY = pick(y, bestY, outY, op.Y + os.Y + snapGap)
+					bestY, outY = pick(y, bestY, outY, op.Y - h - snapGap)
+					bestY, outY = pick(y, bestY, outY, op.Y)
+					bestY, outY = pick(y, bestY, outY, op.Y + os.Y - h)
 				end
 			end
 		end
 		return outX, outY
 	end
 
-	-- Animated dragging: the panel eases toward the cursor, and its shadow lifts while held
-	local dragging, dragStart, startPos, startAbs, moveTween = false, nil, nil, nil, nil
+	-- Dragging: mouse moves only update a target; a RenderStepped loop (alive
+	-- only while dragging) eases the panel toward it. No tween object per event.
 	titleBtn.InputBegan:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			dragging = true
-			self.Dragging = true
-			dragStart = input.Position
-			startPos = panel.Position
-			startAbs = panel.AbsolutePosition
-			self.TopZ += 1
-			slot.ZIndex = self.TopZ
-			self:_hideTip()
-			if panelShadow then
-				tween(panelShadow, {
-					BlurRadius = UDim.new(0, S(36)),
-					Offset = UDim2.fromOffset(0, S(14)),
-					Transparency = 0.45,
-				}, 0.2, Enum.EasingStyle.Quint)
-			end
+		if not isPress(input) or lib.Drag then
+			return
 		end
-	end)
-	table.insert(self.Connections, UserInputService.InputChanged:Connect(function(input)
-		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-			local d = input.Position - dragStart
+		local startMouse = input.Position
+		local startPos = panel.Position
+		local startAbs = panel.AbsolutePosition
+		local curX, curY = startPos.X.Offset, startPos.Y.Offset
+		local tarX, tarY = curX, curY
+		local follow
+
+		local started = lib:_beginDrag(function(move)
+			local d = move.Position - startMouse
 			local size = panel.AbsoluteSize
 			local sx, sy = snap(startAbs.X + d.X, startAbs.Y + d.Y, size.X, size.Y)
-			local target = UDim2.new(
-				startPos.X.Scale, startPos.X.Offset + (sx - startAbs.X),
-				startPos.Y.Scale, startPos.Y.Offset + (sy - startAbs.Y)
-			)
-			if moveTween then
-				moveTween:Cancel()
+			tarX = startPos.X.Offset + (sx - startAbs.X)
+			tarY = startPos.Y.Offset + (sy - startAbs.Y)
+		end, function()
+			if follow then
+				follow:Disconnect()
 			end
-			moveTween = tween(panel, { Position = target }, 0.14, Enum.EasingStyle.Quint)
-		end
-	end))
-	table.insert(self.Connections, UserInputService.InputEnded:Connect(function(input)
-		if dragging and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
-			dragging = false
-			self.Dragging = false
+			panel.Position = UDim2.new(startPos.X.Scale, tarX, startPos.Y.Scale, tarY)
 			if panelShadow then
 				tween(panelShadow, {
 					BlurRadius = UDim.new(0, S(20)),
@@ -804,8 +926,27 @@ function Library:CreateCategory(name, description)
 					Transparency = 0.55,
 				}, 0.25, Enum.EasingStyle.Quint)
 			end
+		end)
+		if not started then
+			return
 		end
-	end))
+
+		lib.TopZ += 1
+		slot.ZIndex = lib.TopZ
+		if panelShadow then
+			tween(panelShadow, {
+				BlurRadius = UDim.new(0, S(36)),
+				Offset = UDim2.fromOffset(0, S(14)),
+				Transparency = 0.45,
+			}, 0.2, Enum.EasingStyle.Quint)
+		end
+		follow = RunService.RenderStepped:Connect(function(dt)
+			local a = 1 - math.exp(-dt * 30)
+			curX += (tarX - curX) * a
+			curY += (tarY - curY) * a
+			panel.Position = UDim2.new(startPos.X.Scale, curX, startPos.Y.Scale, curY)
+		end)
+	end)
 
 	-- Module list (scrollbar hidden, still scrolls with the wheel) -------
 	local scroll = create("ScrollingFrame", {
@@ -824,7 +965,7 @@ function Library:CreateCategory(name, description)
 	local layout = listLayout(S(7))
 	layout.Parent = scroll
 
-	local function apply(animate)
+	local function resize(animate)
 		local h = 0
 		if not category.Collapsed then
 			h = math.min(layout.AbsoluteContentSize.Y + padTop + padBottom, S(Theme.PanelMaxHeight))
@@ -842,14 +983,20 @@ function Library:CreateCategory(name, description)
 		end
 	end
 	layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
-		apply(false)
+		resize(false)
 	end)
-	apply(false)
+	resize(false)
 
 	function category:SetCollapsed(state)
 		self.Collapsed = state
-		self.Library:_hideTip()
-		apply(true)
+		lib:_hideTip()
+		resize(true)
+		if not state then
+			-- accent updates are skipped while collapsed, so catch up now
+			for _, module in ipairs(self.Modules) do
+				module:_applyAccent()
+			end
+		end
 	end
 
 	-- right click the title to collapse / expand
@@ -864,23 +1011,36 @@ function Library:CreateCategory(name, description)
 end
 
 ---------------------------------------------------------------------
--- Keybind row (used by CreateKeybind options)
+-- Shared row builders
 ---------------------------------------------------------------------
-local function addBindRow(module, name, get, set, description)
-	module.Order += 1
+function Module:_nextOrder()
+	self.Order += 1
+	return self.Order
+end
+
+-- A rounded, shadowed button used by every settings row.
+-- parent/order are explicit because dropdowns and colour pickers wrap theirs.
+local function optionButton(parent, name, order, height, text)
 	local btn = create("TextButton", {
-		Name = name .. "Bind",
+		Name = name,
 		BackgroundColor3 = Theme.Option,
 		AutoButtonColor = false,
-		Text = "",
-		Size = UDim2.new(1, 0, 0, S(32)),
-		LayoutOrder = module.Order,
-		Parent = module.Settings,
+		Text = text or "",
+		Font = Theme.Font,
+		TextSize = S(16),
+		TextColor3 = Theme.Text,
+		Size = UDim2.new(1, 0, 0, S(height or 32)),
+		LayoutOrder = order,
+		Parent = parent,
 	}, { corner(S(8)) })
 	shadow(btn, S(6), S(2), 0.7)
-	hoverFx(btn, function()
-		return Theme.Option
-	end)
+	return btn
+end
+
+-- Keybind row (used by CreateKeybind)
+local function addBindRow(module, name, get, set, description)
+	local btn = optionButton(module.Settings, name .. "Bind", module:_nextOrder(), 32)
+	hoverFx(btn, optionColor)
 
 	newText({
 		Text = name,
@@ -891,7 +1051,6 @@ local function addBindRow(module, name, get, set, description)
 	})
 	local keyLabel = newText({
 		Font = Theme.FontBold,
-		TextColor3 = Theme.Text,
 		TextXAlignment = Enum.TextXAlignment.Right,
 		Position = UDim2.new(0.5, 0, 0, 0),
 		Size = UDim2.new(0.5, -S(10), 1, 0),
@@ -921,7 +1080,7 @@ local function addBindRow(module, name, get, set, description)
 end
 
 ---------------------------------------------------------------------
--- Module (the green toggle row + its expandable settings)
+-- Module (the toggle row + its expandable settings)
 ---------------------------------------------------------------------
 function Category:CreateModule(opts)
 	opts = opts or {}
@@ -936,9 +1095,13 @@ function Category:CreateModule(opts)
 		Callback = opts.Callback,
 		Order = 0,
 		Options = {},
+		AccentPaints = {}, -- functions that repaint accent-coloured options
 	}, Module)
 
 	module.Flags = { Enabled = false }
+	if lib.Flags[module.Name] then
+		warn("[UI Library] duplicate module name '" .. module.Name .. "': its Flags table was replaced.")
+	end
 	lib.Flags[module.Name] = module.Flags
 	table.insert(self.Modules, module)
 
@@ -970,8 +1133,9 @@ function Category:CreateModule(opts)
 			return module.Enabled
 		end,
 	})
+	module.RowFx = fx
 	lib:_bindAccent(function()
-		fx.Snap()
+		module:_applyAccent()
 	end)
 
 	local nameLabel = newText({
@@ -1036,10 +1200,6 @@ function Category:CreateModule(opts)
 	module.Button = button
 	module.Settings = settings
 
-	local function refreshBind()
-		bindPill.Text = module.Bind and module.Bind.Name or "None"
-	end
-
 	function module:Toggle(state)
 		if state == nil then
 			state = not self.Enabled
@@ -1056,12 +1216,15 @@ function Category:CreateModule(opts)
 		settings.Visible = state
 		arrow.Rotation = state and 90 or 0
 		lib:_hideTip()
+		if state then
+			self:_applyAccent() -- options skip accent updates while collapsed
+		end
 	end
 
 	function module:SetBind(key)
 		self.Bind = key
 		self.Flags.Bind = key
-		refreshBind()
+		bindPill.Text = key and key.Name or "None"
 	end
 
 	button.MouseButton1Click:Connect(function()
@@ -1094,7 +1257,7 @@ function Category:CreateModule(opts)
 		end,
 	})
 
-	refreshBind()
+	module:SetBind(module.Bind)
 	module:SetExpanded(opts.Expanded == true) -- closed by default
 	if opts.Default then
 		task.defer(function()
@@ -1105,26 +1268,32 @@ function Category:CreateModule(opts)
 	return module
 end
 
+-- Repaints only what is actually visible and accent-coloured.
+function Module:_applyAccent()
+	if self.Category.Collapsed then
+		return
+	end
+	if self.Enabled then
+		self.RowFx.Snap()
+	end
+	if self.Expanded then
+		for _, paint in ipairs(self.AccentPaints) do
+			paint()
+		end
+	end
+end
+
 ---------------------------------------------------------------------
 -- Module options (every option accepts Description for a tooltip)
 ---------------------------------------------------------------------
-function Module:_nextOrder()
-	self.Order += 1
-	return self.Order
-end
-
 function Module:CreateToggle(o)
+	local module = self
+	local lib = self.Library
 	local state = o.Default or false
 	local option = { Type = "Toggle", Value = state }
-	local btn = create("TextButton", {
-		Name = o.Name,
-		BackgroundColor3 = state and Theme.On or Theme.Option,
-		AutoButtonColor = false,
-		Text = "",
-		Size = UDim2.new(1, 0, 0, S(32)),
-		LayoutOrder = self:_nextOrder(),
-		Parent = self.Settings,
-	}, { corner(S(8)) })
+
+	local btn = optionButton(self.Settings, o.Name, self:_nextOrder(), 32)
+	btn.BackgroundColor3 = state and Theme.On or Theme.Option
 	local label = newText({
 		Text = o.Name,
 		TextColor3 = state and Theme.Text or Theme.SubText,
@@ -1132,20 +1301,20 @@ function Module:CreateToggle(o)
 		Size = UDim2.new(1, -S(20), 1, 0),
 		Parent = btn,
 	})
-	shadow(btn, S(6), S(2), 0.7)
 	local fx = hoverFx(btn, function()
 		return option.Value and Theme.On or Theme.Option
 	end, false, {
-		lib = self.Library,
+		lib = lib,
 		isOn = function()
 			return option.Value
 		end,
 	})
-	self.Library:_bindAccent(function()
-		fx.Snap()
+	table.insert(module.AccentPaints, function()
+		if option.Value then
+			fx.Snap()
+		end
 	end)
 
-	local module = self
 	module.Flags[o.Name] = state
 
 	function option:Set(v, silent)
@@ -1161,7 +1330,7 @@ function Module:CreateToggle(o)
 	btn.MouseButton1Click:Connect(function()
 		option:Set(not option.Value)
 	end)
-	self.Library:AddTooltip(btn, o.Description)
+	lib:AddTooltip(btn, o.Description)
 
 	if state then
 		task.defer(safeCall, o.Callback, state)
@@ -1171,11 +1340,12 @@ function Module:CreateToggle(o)
 end
 
 function Module:CreateSlider(o)
+	local module = self
+	local lib = self.Library
 	local min, max = o.Min or 0, o.Max or 100
-	local decimals = o.Decimal or 0
+	local mult = 10 ^ (o.Decimal or 0)
 	local suffix = o.Suffix or ""
 	local value = math.clamp(o.Default or min, min, max)
-	local module = self
 
 	local frame = create("Frame", {
 		Name = o.Name,
@@ -1187,7 +1357,6 @@ function Module:CreateSlider(o)
 	newText({
 		Text = o.Name,
 		Font = Theme.FontBold,
-		TextSize = S(16),
 		Position = UDim2.fromOffset(S(4), 0),
 		Size = UDim2.new(0.6, 0, 0, S(26)),
 		Parent = frame,
@@ -1213,11 +1382,10 @@ function Module:CreateSlider(o)
 		Parent = track,
 	}, { corner(S(4)) })
 	local fillGrad = create("UIGradient", { Enabled = false, Parent = fill })
-	local lib = self.Library
 	local function paintFill()
 		lib:_paintAccent(fill, fillGrad)
 	end
-	lib:_bindAccent(paintFill)
+	table.insert(module.AccentPaints, paintFill)
 	paintFill()
 	local knob = create("Frame", {
 		BackgroundColor3 = Theme.Text,
@@ -1237,6 +1405,7 @@ function Module:CreateSlider(o)
 	})
 
 	local option = { Type = "Slider", Value = value }
+	module.Flags[o.Name] = value
 
 	local function render()
 		local alpha = (max == min) and 0 or (option.Value - min) / (max - min)
@@ -1245,8 +1414,10 @@ function Module:CreateSlider(o)
 	end
 
 	function option:Set(v, silent)
-		local mult = 10 ^ decimals
 		v = math.clamp(math.floor(v * mult + 0.5) / mult, min, max)
+		if v == self.Value then
+			return -- unchanged: skip the redraw and the callback
+		end
 		self.Value = v
 		module.Flags[o.Name] = v
 		render()
@@ -1255,41 +1426,32 @@ function Module:CreateSlider(o)
 		end
 	end
 
-	local dragging = false
 	local function updateFromX(x)
 		local alpha = math.clamp((x - track.AbsolutePosition.X) / track.AbsoluteSize.X, 0, 1)
 		option:Set(min + (max - min) * alpha)
 	end
 
 	hit.InputBegan:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			dragging = true
+		if isPress(input) then
 			updateFromX(input.Position.X)
+			lib:_beginDrag(function(move)
+				updateFromX(move.Position.X)
+			end)
 		end
 	end)
-	table.insert(self.Library.Connections, UserInputService.InputChanged:Connect(function(input)
-		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-			updateFromX(input.Position.X)
-		end
-	end))
-	table.insert(self.Library.Connections, UserInputService.InputEnded:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			dragging = false
-		end
-	end))
 
-	self.Library:AddTooltip(hit, o.Description)
+	lib:AddTooltip(hit, o.Description)
 
-	option:Set(value, true)
+	render()
 	task.defer(safeCall, o.Callback, option.Value)
 	self.Options[o.Name] = option
 	return option
 end
 
 function Module:CreateDropdown(o)
+	local module = self
 	local options = o.Options or {}
 	local selected = o.Default or options[1]
-	local module = self
 
 	local frame = create("Frame", {
 		Name = o.Name,
@@ -1300,18 +1462,8 @@ function Module:CreateDropdown(o)
 		Parent = self.Settings,
 	}, { listLayout(S(5)) })
 
-	local head = create("TextButton", {
-		BackgroundColor3 = Theme.Option,
-		AutoButtonColor = false,
-		Text = "",
-		Size = UDim2.new(1, 0, 0, S(32)),
-		LayoutOrder = 1,
-		Parent = frame,
-	}, { corner(S(8)) })
-	shadow(head, S(6), S(2), 0.7)
-	hoverFx(head, function()
-		return Theme.Option
-	end)
+	local head = optionButton(frame, o.Name, 1, 32)
+	hoverFx(head, optionColor)
 	local headText = newText({
 		TextColor3 = Theme.SubText,
 		Position = UDim2.fromOffset(S(10), 0),
@@ -1339,6 +1491,7 @@ function Module:CreateDropdown(o)
 	shadow(list, S(6), S(2), 0.7)
 
 	local option = { Type = "Dropdown", Value = selected }
+	module.Flags[o.Name] = selected
 
 	function option:Set(v, silent)
 		self.Value = v
@@ -1361,9 +1514,7 @@ function Module:CreateDropdown(o)
 			LayoutOrder = i,
 			Parent = list,
 		}, { corner(S(6)) })
-		hoverFx(item, function()
-			return Theme.OptionHover
-		end)
+		hoverFx(item, optionHoverColor)
 		item.MouseButton1Click:Connect(function()
 			option:Set(opt)
 			list.Visible = false
@@ -1383,11 +1534,11 @@ end
 
 function Module:CreateColorPicker(o)
 	local module = self
-	local default = o.Default or Color3.fromRGB(255, 255, 255)
+	local lib = self.Library
+	local default = o.Default or WHITE
 	local h, s, v = default:ToHSV()
 	local option = { Type = "Color", Value = default }
 	module.Flags[o.Name] = default
-	local white, black = Color3.new(1, 1, 1), Color3.new(0, 0, 0)
 
 	local frame = create("Frame", {
 		Name = o.Name,
@@ -1399,16 +1550,7 @@ function Module:CreateColorPicker(o)
 	}, { listLayout(S(5)) })
 
 	-- header row: name + colour swatch, click to open the picker
-	local head = create("TextButton", {
-		Name = o.Name,
-		BackgroundColor3 = Theme.Option,
-		AutoButtonColor = false,
-		Text = "",
-		Size = UDim2.new(1, 0, 0, S(32)),
-		LayoutOrder = 1,
-		Parent = frame,
-	}, { corner(S(8)) })
-	shadow(head, S(6), S(2), 0.7)
+	local head = optionButton(frame, o.Name, 1, 32)
 	newText({
 		Text = o.Name,
 		TextColor3 = Theme.SubText,
@@ -1424,11 +1566,9 @@ function Module:CreateColorPicker(o)
 		Parent = head,
 	}, {
 		corner(S(5)),
-		create("UIStroke", { Color = white, Transparency = 0.75, Thickness = 1 }),
+		create("UIStroke", { Color = WHITE, Transparency = 0.75, Thickness = 1 }),
 	})
-	hoverFx(head, function()
-		return Theme.Option
-	end)
+	hoverFx(head, optionColor)
 
 	-- picker body
 	local body = create("Frame", {
@@ -1448,7 +1588,7 @@ function Module:CreateColorPicker(o)
 		Parent = body,
 	}, { corner(S(6)) })
 	create("Frame", {
-		BackgroundColor3 = white,
+		BackgroundColor3 = WHITE,
 		Size = UDim2.fromScale(1, 1),
 		Parent = svBox,
 	}, {
@@ -1456,7 +1596,7 @@ function Module:CreateColorPicker(o)
 		create("UIGradient", { Transparency = NumberSequence.new(0, 1) }),
 	})
 	create("Frame", {
-		BackgroundColor3 = black,
+		BackgroundColor3 = BLACK,
 		Size = UDim2.fromScale(1, 1),
 		Parent = svBox,
 	}, {
@@ -1471,16 +1611,16 @@ function Module:CreateColorPicker(o)
 		Parent = svBox,
 	}, {
 		create("UICorner", { CornerRadius = UDim.new(1, 0) }),
-		create("UIStroke", { Color = white, Thickness = 2 }),
+		create("UIStroke", { Color = WHITE, Thickness = 2 }),
 	})
 
 	-- hue bar
 	local hueStops = {}
 	for i = 0, 6 do
-		table.insert(hueStops, ColorSequenceKeypoint.new(i / 6, Color3.fromHSV(i / 6 >= 1 and 0 or i / 6, 1, 1)))
+		hueStops[#hueStops + 1] = ColorSequenceKeypoint.new(i / 6, Color3.fromHSV(i == 6 and 0 or i / 6, 1, 1))
 	end
 	local hueBar = create("Frame", {
-		BackgroundColor3 = white,
+		BackgroundColor3 = WHITE,
 		Position = UDim2.new(0, S(8), 0, S(120)),
 		Size = UDim2.new(1, -S(16), 0, S(14)),
 		Parent = body,
@@ -1491,12 +1631,12 @@ function Module:CreateColorPicker(o)
 	local hueMark = create("Frame", {
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Size = UDim2.fromOffset(S(6), S(18)),
-		BackgroundColor3 = white,
+		BackgroundColor3 = WHITE,
 		ZIndex = 3,
 		Parent = hueBar,
 	}, {
 		corner(S(3)),
-		create("UIStroke", { Color = black, Transparency = 0.5, Thickness = 1 }),
+		create("UIStroke", { Color = BLACK, Transparency = 0.5, Thickness = 1 }),
 	})
 
 	local function render()
@@ -1514,13 +1654,6 @@ function Module:CreateColorPicker(o)
 		end
 	end
 
-	-- mouse position in the same space as AbsolutePosition (includes the top inset)
-	local function pointer(input)
-		if input.UserInputType == Enum.UserInputType.Touch then
-			return input.Position
-		end
-		return UserInputService:GetMouseLocation()
-	end
 	local function updateSV(pos)
 		s = math.clamp((pos.X - svBox.AbsolutePosition.X) / svBox.AbsoluteSize.X, 0, 1)
 		v = 1 - math.clamp((pos.Y - svBox.AbsolutePosition.Y) / svBox.AbsoluteSize.Y, 0, 1)
@@ -1531,15 +1664,7 @@ function Module:CreateColorPicker(o)
 		commit()
 	end
 
-	local function isPress(input)
-		return input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch
-	end
-	local function isMove(input)
-		return input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch
-	end
-
-	local mode = nil -- "sv" | "hue" | nil
-	local function makeHit(target, which, update)
+	local function makeHit(target, update)
 		local hit = create("TextButton", {
 			BackgroundTransparency = 1,
 			Text = "",
@@ -1549,35 +1674,21 @@ function Module:CreateColorPicker(o)
 		})
 		hit.InputBegan:Connect(function(input)
 			if isPress(input) then
-				mode = which
 				update(pointer(input))
+				lib:_beginDrag(function(move)
+					update(pointer(move))
+				end)
 			end
 		end)
-		return hit
 	end
-	makeHit(svBox, "sv", updateSV)
-	makeHit(hueBar, "hue", updateHue)
-
-	table.insert(self.Library.Connections, UserInputService.InputChanged:Connect(function(input)
-		if mode and isMove(input) then
-			if mode == "sv" then
-				updateSV(pointer(input))
-			else
-				updateHue(pointer(input))
-			end
-		end
-	end))
-	table.insert(self.Library.Connections, UserInputService.InputEnded:Connect(function(input)
-		if isPress(input) then
-			mode = nil
-		end
-	end))
+	makeHit(svBox, updateSV)
+	makeHit(hueBar, updateHue)
 
 	head.MouseButton1Click:Connect(function()
 		body.Visible = not body.Visible
-		self.Library:_hideTip()
+		lib:_hideTip()
 	end)
-	self.Library:AddTooltip(head, o.Description)
+	lib:AddTooltip(head, o.Description)
 
 	function option:Set(color, silent)
 		h, s, v = color:ToHSV()
@@ -1674,22 +1785,8 @@ function Module:CreateTextBox(o)
 end
 
 function Module:CreateButton(o)
-	local btn = create("TextButton", {
-		Name = o.Name,
-		BackgroundColor3 = Theme.Option,
-		AutoButtonColor = false,
-		Text = o.Name,
-		Font = Theme.Font,
-		TextSize = S(16),
-		TextColor3 = Theme.Text,
-		Size = UDim2.new(1, 0, 0, S(32)),
-		LayoutOrder = self:_nextOrder(),
-		Parent = self.Settings,
-	}, { corner(S(8)) })
-	shadow(btn, S(6), S(2), 0.7)
-	hoverFx(btn, function()
-		return Theme.Option
-	end)
+	local btn = optionButton(self.Settings, o.Name, self:_nextOrder(), 32, o.Name)
+	hoverFx(btn, optionColor)
 	btn.MouseButton1Click:Connect(function()
 		safeCall(o.Callback)
 	end)
@@ -1733,18 +1830,22 @@ local function encodeValue(opt)
 	return v
 end
 
+local function keyFromName(name)
+	if not name then
+		return nil
+	end
+	local ok, key = pcall(function()
+		return Enum.KeyCode[name]
+	end)
+	return ok and key or nil
+end
+
 local function decodeValue(x)
 	if type(x) == "table" then
 		if x.t == "Color3" and type(x.v) == "table" then
 			return Color3.new(x.v[1] or 0, x.v[2] or 0, x.v[3] or 0)
 		elseif x.t == "KeyCode" then
-			if x.v then
-				local ok, key = pcall(function()
-					return Enum.KeyCode[x.v]
-				end)
-				return ok and key or nil
-			end
-			return nil
+			return keyFromName(x.v)
 		end
 	end
 	return x
@@ -1752,7 +1853,7 @@ end
 
 function Library:_configName(name)
 	name = tostring(name or "")
-	name = (name:gsub("[^%w _%-]", ""))
+	name = name:gsub("[^%w _%-]", "")
 	name = name:match("^%s*(.-)%s*$")
 	if name == "" then
 		return nil
@@ -1762,6 +1863,10 @@ end
 
 function Library:_configDir()
 	return self.Folder .. "/configs"
+end
+
+function Library:_configPath(name)
+	return self:_configDir() .. "/" .. name .. ".json"
 end
 
 function Library:_ensureFolders()
@@ -1819,14 +1924,7 @@ function Library:ApplyConfigData(data)
 			local m = data.Modules and data.Modules[cat.Name .. "/" .. module.Name]
 			if m and not module.NoSave then
 				if m.Bind ~= nil then
-					local key = nil
-					if m.Bind then
-						local ok, k = pcall(function()
-							return Enum.KeyCode[m.Bind]
-						end)
-						key = ok and k or nil
-					end
-					module:SetBind(key)
+					module:SetBind(m.Bind and keyFromName(m.Bind) or nil)
 				end
 				for optName, raw in pairs(m.Options or {}) do
 					local opt = module.Options[optName]
@@ -1859,7 +1957,7 @@ function Library:ListConfigs()
 		for _, path in ipairs(listfiles(self:_configDir())) do
 			local n = tostring(path):match("([^/\\]+)%.json$")
 			if n then
-				table.insert(names, n)
+				names[#names + 1] = n
 			end
 		end
 	end)
@@ -1868,21 +1966,33 @@ function Library:ListConfigs()
 end
 
 function Library:_result(ok, title, text)
-	self:Notify({ Title = title, Text = text, Duration = 3, Type = ok and nil or "Error" })
+	self:Notify({ Title = title, Text = text, Duration = 3, Type = (not ok) and "Error" or nil })
 	return ok, text
 end
 
-function Library:SaveConfig(name)
-	if not hasFS() then
-		return self:_result(false, "Save failed", "Your executor has no file functions.")
+-- Shared prologue for save / load / delete: checks the filesystem and name.
+-- Returns the cleaned name, or nil after showing an error notification.
+function Library:_prepareConfig(title, name, needsDelete)
+	if not hasFS() or (needsDelete and typeof(delfile) ~= "function") then
+		self:_result(false, title, needsDelete and "Your executor can't delete files." or "Your executor has no file functions.")
+		return nil
 	end
 	name = self:_configName(name)
 	if not name then
-		return self:_result(false, "Save failed", "Enter a config name first.")
+		self:_result(false, title, "Enter a config name first.")
+		return nil
+	end
+	return name
+end
+
+function Library:SaveConfig(name)
+	name = self:_prepareConfig("Save failed", name)
+	if not name then
+		return false
 	end
 	local ok, err = pcall(function()
 		self:_ensureFolders()
-		writefile(self:_configDir() .. "/" .. name .. ".json", HttpService:JSONEncode(self:GetConfigData()))
+		writefile(self:_configPath(name), HttpService:JSONEncode(self:GetConfigData()))
 	end)
 	if not ok then
 		return self:_result(false, "Save failed", tostring(err))
@@ -1891,20 +2001,16 @@ function Library:SaveConfig(name)
 end
 
 function Library:LoadConfig(name)
-	if not hasFS() then
-		return self:_result(false, "Load failed", "Your executor has no file functions.")
-	end
-	name = self:_configName(name)
+	name = self:_prepareConfig("Load failed", name)
 	if not name then
-		return self:_result(false, "Load failed", "Enter a config name first.")
+		return false
 	end
-	local path = self:_configDir() .. "/" .. name .. ".json"
+	local path = self:_configPath(name)
 	local ok, err = pcall(function()
 		if not isfile(path) then
 			error('No config named "' .. name .. '".', 0)
 		end
-		local data = HttpService:JSONDecode(readfile(path))
-		self:ApplyConfigData(data)
+		self:ApplyConfigData(HttpService:JSONDecode(readfile(path)))
 	end)
 	if not ok then
 		return self:_result(false, "Load failed", tostring(err))
@@ -1913,14 +2019,11 @@ function Library:LoadConfig(name)
 end
 
 function Library:DeleteConfig(name)
-	if not hasFS() or typeof(delfile) ~= "function" then
-		return self:_result(false, "Delete failed", "Your executor can't delete files.")
-	end
-	name = self:_configName(name)
+	name = self:_prepareConfig("Delete failed", name, true)
 	if not name then
-		return self:_result(false, "Delete failed", "Enter a config name first.")
+		return false
 	end
-	local path = self:_configDir() .. "/" .. name .. ".json"
+	local path = self:_configPath(name)
 	local ok, err = pcall(function()
 		if not isfile(path) then
 			error('No config named "' .. name .. '".', 0)
@@ -1964,6 +2067,7 @@ function Category:CreateConfigModule(opts)
 			refresh()
 		end,
 	})
+
 	module:CreateButton({
 		Name = "Load",
 		Description = "Applies the named config to the UI.",
@@ -1971,6 +2075,7 @@ function Category:CreateConfigModule(opts)
 			lib:LoadConfig(nameBox.Value)
 		end,
 	})
+
 	module:CreateButton({
 		Name = "Delete",
 		Description = "Deletes the named config file.",
@@ -1979,155 +2084,16 @@ function Category:CreateConfigModule(opts)
 			refresh()
 		end,
 	})
+
 	module:CreateButton({
 		Name = "Refresh List",
 		Description = "Re-reads the saved configs.",
 		Callback = refresh,
 	})
+
 	refresh()
+
 	return module
 end
-
----------------------------------------------------------------------
--- DEMO (toggle: change --[==[ to ---[==[ on the next line to enable it)
----------------------------------------------------------------------
---[==[
-local UI = Library.new({
-	Name = "VapeStyleUI",
-	ToggleKey = Enum.KeyCode.RightShift,
-	StartVisible = false,
-	-- Scale = 1.15,
-	-- AccentColor = Color3.fromRGB(52, 150, 45), -- the "green" (modules, toggles, sliders)
-	-- AccentColor2 = Color3.fromRGB(36, 150, 140), -- gradient end colour
-	-- Gradient = false, -- use a gradient between the two accent colours
-	-- Rainbow = false, -- start with the rainbow accent on
-	-- RainbowSpeed = 0.15, -- cycles per second
-	-- BlurImage = "rbxassetid://YOUR_BLUR_IMAGE_ID",
-})
-
-local Combat = UI:CreateCategory("Combat")
-
-local KillAura = Combat:CreateModule({
-	Name = "Kill Aura",
-	Description = "Automatically attacks players inside your attack range.",
-	Callback = function(enabled)
-		print("Kill Aura:", enabled)
-		UI:Notify({ Title = "Kill Aura", Text = enabled and "Enabled" or "Disabled", Duration = 2 })
-	end,
-})
-KillAura:CreateSlider({
-	Name = "Attack Range",
-	Min = 1,
-	Max = 18,
-	Default = 14,
-	Suffix = " studs",
-	Description = "How far away targets can be.",
-	Callback = function(v)
-		print("Attack Range:", v)
-	end,
-})
-KillAura:CreateToggle({
-	Name = "No Swing Animation",
-	Default = true,
-	Description = "Skips the swing animation when attacking.",
-})
-KillAura:CreateToggle({
-	Name = "Require Mouse Down",
-	Description = "Only attacks while the left mouse button is held.",
-})
-KillAura:CreateSlider({
-	Name = "Attack Cooldown",
-	Min = 0,
-	Max = 1,
-	Default = 0.1,
-	Decimal = 2,
-	Suffix = "s",
-	Description = "Delay between each attack.",
-})
-
-local Reach = Combat:CreateModule({ Name = "Reach", Description = "Extends your hit distance." })
-Reach:CreateSlider({ Name = "Distance", Min = 1, Max = 30, Default = 18, Description = "Reach distance in studs." })
-
-local Movement = UI:CreateCategory("Movement")
-
-local Speed = Movement:CreateModule({
-	Name = "Speed",
-	Bind = Enum.KeyCode.X,
-	Description = "Moves you faster than normal.",
-})
-Speed:CreateSlider({ Name = "Speed", Min = 16, Max = 100, Default = 40, Description = "Movement speed." })
-Speed:CreateDropdown({
-	Name = "Mode",
-	Options = { "Velocity", "CFrame", "WalkSpeed" },
-	Default = "CFrame",
-	Description = "How the speed is applied.",
-})
-Speed:CreateKeybind({
-	Name = "Boost Key",
-	Description = "Press to trigger a short boost.",
-	Callback = function()
-		UI:Notify({ Title = "Speed", Text = "Boost!", Duration = 2, Type = "Warning" })
-	end,
-})
-
-local Fly = Movement:CreateModule({ Name = "Fly", Description = "Lets you fly." })
-Fly:CreateTextBox({ Name = "Note", Placeholder = "type here...", Description = "Any text you like." })
-Fly:CreateButton({
-	Name = "Reset Position",
-	Description = "Teleports you back to spawn.",
-	Callback = function()
-		UI:Notify({ Title = "Fly", Text = "Position reset.", Duration = 3, Type = "Error" })
-	end,
-})
-Fly:CreateLabel("Right click a module to open its settings.")
-
-local Interface = UI:CreateCategory("Interface")
-local GUI = Interface:CreateModule({ Name = "GUI", Description = "Appearance of this UI.", Expanded = true })
-GUI:CreateToggle({
-	Name = "Rainbow",
-	Description = "Cycles the accent colour through the rainbow.",
-	Callback = function(v)
-		UI:SetRainbow(v)
-	end,
-})
-GUI:CreateToggle({
-	Name = "Gradient",
-	Description = "Blends the accent colour into a second colour.",
-	Callback = function(v)
-		UI:SetGradient(v)
-	end,
-})
-GUI:CreateColorPicker({
-	Name = "Accent Color",
-	Default = Theme.On,
-	Description = "Main accent colour (modules, toggles, sliders).",
-	Callback = function(c)
-		UI:SetAccent(c)
-	end,
-})
-GUI:CreateColorPicker({
-	Name = "Gradient Color",
-	Default = Theme.On2,
-	Description = "Second colour used when Gradient is on.",
-	Callback = function(c)
-		UI:SetAccent(nil, c)
-	end,
-})
-GUI:CreateSlider({
-	Name = "Rainbow Speed",
-	Min = 1,
-	Max = 100,
-	Default = 15,
-	Suffix = "%",
-	Description = "How fast the rainbow cycles.",
-	Callback = function(v)
-		UI.RainbowSpeed = v / 100
-	end,
-})
-
-Interface:CreateConfigModule()
-
--- Read values anywhere: UI.Flags["Kill Aura"]["Attack Range"], UI.Flags["Kill Aura"].Enabled
---]==]
 
 return Library
