@@ -22,6 +22,7 @@
 	  option:SetVisible(bool) hides/shows a row by hand. Empty settings boxes hide themselves.
 ]]
 
+print("TEST")
 ---------------------------------------------------------------------
 -- Services
 ---------------------------------------------------------------------
