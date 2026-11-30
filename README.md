@@ -1,6 +1,6 @@
 # Revali Gui Library — Documentation
 
-A Roblox UI library with draggable category panels, toggleable modules with expandable settings, keybinds, notifications, tooltips, accent / gradient / rainbow theming and manual config saving.
+A Roblox UI library with draggable panels, toggleable modules with changeable settings, keybinds, notifications, tooltips, accents, gradient, rainbow theming and manual config saving.
 
 - [Quick start](#quick-start)
 - [How the UI works](#how-the-ui-works-for-users)
@@ -21,44 +21,44 @@ A Roblox UI library with draggable category panels, toggleable modules with expa
 ## Quick start
 
 ```lua
+-- Get the Libraries' Loadstring
 local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/coe90210/Revali/refs/heads/main/Library"))()
 
+-- Create a new UI by calling Library.new({}) and providing a table for parameters
 local UI = Library.new({
 	Name = "MyHub",
 	ToggleKey = Enum.KeyCode.RightShift,
 })
 
-local Combat = UI:CreateCategory("Combat")
+-- By calling Library.new returns all the functionality to get started.
+-- Start by first creating a category
+local Combat = UI:CreateCategory("Combat") -- "Combat" is your category name, and the text that's gonna display
+
+-- Now that you got your first category, Define a variable by calling CreateModule
 
 local KillAura = Combat:CreateModule({
-	Name = "Killaura",
-	Description = "Attacks nearby players.",
-	New = true,
-	Callback = function(enabled)
+	Name = "Killaura",  -- Name of the module. Text that gets displayed
+	Description = "Attacks nearby players.", -- Tooltip that appears when hovered
+	New = false, -- (OPTIONAL) When set to true displays a NEW label that tells your users this feature is new
+	Callback = function(enabled) -- Happens when pressed. Enabled is a boolean; true or false
 		print("Killaura:", enabled)
 	end,
 })
 
+-- This is a slider
 KillAura:CreateSlider({
-	Name = "Range",
-	Min = 1,
-	Max = 20,
-	Default = 14,
-	Suffix = " studs",
-	Callback = function(value)
+	Name = "Range", -- Text that gets displayed
+	Min = 1, -- Minimum value
+	Max = 20, -- Max value 
+	Default = 14, -- Default Value
+	Suffix = " studs", -- Suffix is like what this slider goes by. Completely optional
+	Callback = function(value) -- Happens when Slider gets changed. Value is a number
 		print("Range:", value)
 	end,
 })
 ```
 
 The library returns a table with a single constructor, `Library.new(config)`. Everything else is a method on the objects it returns.
-
-The object chain is:
-
-```
-Library  ->  Category  ->  Module  ->  Options (Toggle, Slider, Dropdown, ...)
-UI           panel         row         controls inside the row's settings
-```
 
 ---
 
@@ -87,6 +87,7 @@ Dropdown headers show `>` while closed and `v` while open.
 ### `Library.new(config) -> UI`
 
 Creates the ScreenGui and returns the library object. All config keys are optional.
+Please note some values may be inaccurate. If this is the case, Let the developer know or do a request to get this changed. 
 
 | Key | Type | Default | Description |
 |---|---|---|---|
