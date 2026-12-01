@@ -2,7 +2,8 @@
 	Revali Gui Library
   AI GUIDE: (Ignore)
 	- Category panels sit in a UIListLayout (centered, top of screen)
-	  * drag by the title (snaps to other panels when close)
+	  * drag by the title (eased movement, snaps to other panels when close)
+	  * panels can NOT overlap each other and can NOT be dragged off screen
 	  * right click the title to collapse / expand the panel
 	- Left click a module = toggle | Right click = expand/collapse settings (animated)
 	- Click the little bind pill on a module, then press a key (Esc/Backspace clears)
@@ -16,6 +17,9 @@
 	- Saving (manual, never automatic): UI:SaveConfig(name) / UI:LoadConfig(name) / UI:DeleteConfig(name) / UI:ListConfigs()
 	  Category:CreateConfigModule() adds a ready-made Save / Load / Delete panel. Library.new({ SaveFolder = "MyHub" })
 	- Size: Library.new({ Scale = 1.02 }) scales every size and text (default 1.02)
+	- Auto fit: the whole UI is placed under a UIScale that shrinks it so every category fits the screen.
+	  Library.new({ AutoScale = true, MinScale = 0.35, MaxScale = 1 })
+	  Library.new({ AutoScale = false, UIScale = 0.8 }) or UI:SetScale(0.8) forces a fixed scale, UI:SetScale(nil) = auto again
 ]]
 
 -- # Services
@@ -46,12 +50,15 @@ local Theme = {
 	PanelWidth = 240,
 	PanelMaxHeight = 420,
 	Scale = 1.02,
+	HoverScale = 1.02, -- every hovered button grows to this
 }
 
 -- scales a "base" pixel value by Theme.Scale
 local function S(n)
 	return math.floor(n * Theme.Scale + 0.5)
 end
+
+local EPS = 0.5 -- pixel tolerance used by the overlap / clamp maths
 
 ---------------------------------------------------------------------
 -- Helpers
@@ -137,9 +144,9 @@ local function newText(props)
 	return create("TextLabel", base)
 end
 
--- Hover effect shared by every button: a slight UIScale grow (max 1.05) and a
--- lighter background. getRest returns the colour the button has when NOT hovered
--- (so on/off states keep working). noScale = only change the background.
+-- Hover effect shared by every button: a slight UIScale grow (Theme.HoverScale,
+-- 1.02) and a lighter background. getRest returns the colour the button has when
+-- NOT hovered (so on/off states keep working). noScale = only change the background.
 -- The button is wrapped in a holder frame so it can use AnchorPoint (0.5, 0.5)
 -- (scales from its centre) without UIListLayout shifting it.
 -- accent = { lib = Library, isOn = function() -> bool } makes the button use the
@@ -192,7 +199,7 @@ local function hoverFx(btn, getRest, noScale, accent)
 	btn.MouseEnter:Connect(function()
 		fx.Hover = true
 		if scale then
-			tween(scale, { Scale = 1.05 }, 0.12)
+			tween(scale, { Scale = Theme.HoverScale }, 0.12)
 		end
 		fx.Refresh()
 	end)
@@ -240,6 +247,11 @@ function Library.new(config)
 		NotifCount = 0,
 		BlurImage = config.BlurImage or "",
 		BlurTransparency = config.BlurTransparency or 0.45,
+		-- auto fit to the screen
+		MinScale = config.MinScale or 0.35,
+		MaxScale = config.MaxScale or 1,
+		ManualScale = (config.AutoScale == false) and (config.UIScale or 1) or nil,
+		CurrentScale = 1,
 	}, Library)
 
 	-- accent colour (module on-colour, toggles, slider fill)
@@ -304,7 +316,10 @@ function Library.new(config)
 	end
 	self.Blur = blur
 
-	-- Holder: full screen frame, UIListLayout centers the panels at the top
+	-- Holder: full screen frame (its visibility is what the toggle key flips).
+	-- Root sits inside it, carries the UIScale and the UIListLayout that centers
+	-- the panels at the top. Root is resized to (screen / scale) so that after the
+	-- UIScale it still covers exactly the whole screen.
 	local holder = create("Frame", {
 		Name = "Holder",
 		BackgroundTransparency = 1,
@@ -313,16 +328,24 @@ function Library.new(config)
 		Visible = false,
 		Parent = gui,
 	})
+	local root = create("Frame", {
+		Name = "Root",
+		BackgroundTransparency = 1,
+		Size = UDim2.fromScale(1, 1),
+		Parent = holder,
+	})
 	create("UIListLayout", {
 		FillDirection = Enum.FillDirection.Horizontal,
 		HorizontalAlignment = Enum.HorizontalAlignment.Center,
 		VerticalAlignment = Enum.VerticalAlignment.Top,
 		SortOrder = Enum.SortOrder.LayoutOrder,
 		Padding = UDim.new(0, S(14)),
-		Parent = holder,
+		Parent = root,
 	})
-	padding(0, 0, S(70), 0).Parent = holder
+	padding(0, 0, S(70), 0).Parent = root
+	self.UIScale = create("UIScale", { Scale = 1, Parent = root })
 	self.Holder = holder
+	self.Root = root
 
 	-- Notifications (bottom right) -------------------------------------
 	local notifHolder = create("Frame", {
@@ -335,6 +358,7 @@ function Library.new(config)
 		ZIndex = 5,
 		Parent = gui,
 	}, { listLayout(S(12)) })
+	self.NotifScale = create("UIScale", { Scale = 1, Parent = notifHolder })
 	self.NotifHolder = notifHolder
 
 	-- Tooltip ------------------------------------------------------------
@@ -355,6 +379,7 @@ function Library.new(config)
 			ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
 		}),
 	})
+	self.TipScale = create("UIScale", { Scale = 1, Parent = tip })
 	shadow(tip, S(12), S(4), 0.5)
 	local tipLabel = newText({
 		TextSize = S(14),
@@ -379,7 +404,7 @@ function Library.new(config)
 		if y + size.Y > view.Y - 4 then
 			y = mouse.Y - size.Y - S(10)
 		end
-		tip.Position = UDim2.fromOffset(x, y)
+		tip.Position = UDim2.fromOffset(math.max(x, 0), math.max(y, 0))
 	end
 	self._moveTip = moveTip
 
@@ -394,6 +419,11 @@ function Library.new(config)
 		if input.UserInputType == Enum.UserInputType.MouseMovement and tip.Visible then
 			moveTip()
 		end
+	end))
+
+	-- Screen size changed -> refit the whole UI
+	table.insert(self.Connections, gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+		self:_updateScale()
 	end))
 
 	-- Global input: rebinding, UI toggle, module/keybind hotkeys
@@ -420,6 +450,8 @@ function Library.new(config)
 			end
 		end
 	end))
+
+	self:_updateScale()
 
 	-- Apply initial visibility without waiting for a keypress
 	self:Toggle(self.Visible)
@@ -460,6 +492,116 @@ function Library:Unload()
 		c:Disconnect()
 	end
 	self.Gui:Destroy()
+end
+
+---------------------------------------------------------------------
+-- Screen fitting (UIScale) + drag helpers
+---------------------------------------------------------------------
+-- Works out the scale that makes every category fit the screen and applies it.
+function Library:_updateScale()
+	local view = self.Gui.AbsoluteSize
+	if view.X <= 0 or view.Y <= 0 then
+		return
+	end
+
+	local s = self.ManualScale
+	if not s then
+		local n = math.max(#self.Categories, 1)
+		local needW = n * S(Theme.PanelWidth) + (n - 1) * S(14) + S(24)
+		local needH = S(70) + S(44) + S(Theme.PanelMaxHeight) + S(16)
+		s = math.min(view.X / needW, view.Y / needH, self.MaxScale)
+		s = math.max(s, self.MinScale)
+	end
+	s = math.floor(s * 100) / 100
+	self.CurrentScale = s
+
+	self.UIScale.Scale = s
+	self.Root.Size = UDim2.fromOffset(view.X / s, view.Y / s)
+	-- notifications and tooltips shrink too, but never below a readable size
+	local small = math.clamp(math.max(s, 0.7), 0, 1)
+	self.NotifScale.Scale = small
+	self.TipScale.Scale = small
+
+	-- panels that were moved by hand must stay on screen after the resize
+	task.spawn(function()
+		RunService.Heartbeat:Wait()
+		self:_clampAll()
+	end)
+end
+
+-- SetScale(0.8) = fixed scale, SetScale(nil) = automatic again
+function Library:SetScale(scale)
+	self.ManualScale = scale
+	self:_updateScale()
+end
+
+function Library:GetScale()
+	return self.CurrentScale
+end
+
+function Library:_clampAll()
+	for _, cat in ipairs(self.Categories) do
+		cat:Clamp()
+	end
+end
+
+-- True when the rectangle overlaps the panel of `other` (touching edges don't count)
+local function overlapsPanel(x, y, w, h, other)
+	local op, os = other.Panel.AbsolutePosition, other.Panel.AbsoluteSize
+	return x < op.X + os.X - EPS and x + w > op.X + EPS and y < op.Y + os.Y - EPS and y + h > op.Y + EPS
+end
+
+-- Moves a (w x h) rectangle from (fx, fy) towards (tx, ty) and stops it against
+-- every other category panel. X and Y are resolved one after the other, so the
+-- panel slides along an obstacle instead of sticking to it, and it can never
+-- jump through one (even on a fast mouse movement).
+-- A panel that already overlaps the dragged one is ignored, so you can always drag out of it.
+function Library:_sweep(category, fx, fy, tx, ty, w, h)
+	-- X axis
+	local x = tx
+	if tx ~= fx then
+		for _, other in ipairs(self.Categories) do
+			if other ~= category then
+				local op, os = other.Panel.AbsolutePosition, other.Panel.AbsoluteSize
+				local oL, oR, oT, oB = op.X, op.X + os.X, op.Y, op.Y + os.Y
+				if fy < oB - EPS and fy + h > oT + EPS then
+					if tx > fx then
+						if fx + w <= oL + EPS and tx + w > oL then
+							x = math.min(x, oL - w)
+						end
+					else
+						if fx >= oR - EPS and tx < oR then
+							x = math.max(x, oR)
+						end
+					end
+				end
+			end
+		end
+	end
+
+	-- Y axis (uses the already resolved x)
+	local y = ty
+	if ty ~= fy then
+		for _, other in ipairs(self.Categories) do
+			if other ~= category then
+				local op, os = other.Panel.AbsolutePosition, other.Panel.AbsoluteSize
+				local oL, oR, oT, oB = op.X, op.X + os.X, op.Y, op.Y + os.Y
+				if x < oR - EPS and x + w > oL + EPS then
+					if ty > fy then
+						if fy + h <= oT + EPS and ty + h > oT then
+							y = math.min(y, oT - h)
+						end
+					else
+						if fy >= oB - EPS and ty < oB then
+							y = math.max(y, oB)
+						end
+					end
+				end
+			end
+		end
+	end
+
+	return x, y
 end
 
 ---------------------------------------------------------------------
@@ -683,6 +825,7 @@ function Library:CreateCategory(name, description)
 		Library = self,
 		Modules = {},
 		Collapsed = false,
+		Moved = false, -- true once the panel was dragged (or loaded) away from its layout slot
 	}, Category)
 	table.insert(self.Categories, category)
 
@@ -698,7 +841,7 @@ function Library:CreateCategory(name, description)
 		BackgroundTransparency = 1,
 		Size = UDim2.fromOffset(panelWidth, titleHeight),
 		LayoutOrder = #self.Categories,
-		Parent = self.Holder,
+		Parent = self.Root,
 	})
 	local panel = create("Frame", {
 		Name = name,
@@ -754,15 +897,62 @@ function Library:CreateCategory(name, description)
 		return outX, outY
 	end
 
-	-- Animated dragging: the panel eases toward the cursor, and its shadow lifts while held
-	local dragging, dragStart, startPos, startAbs, moveTween = false, nil, nil, nil, nil
+	-- Dragging --------------------------------------------------------------
+	-- The mouse only decides the DESIRED position (snapped + kept on screen).
+	-- A per-frame loop then eases the panel towards it (exponential smoothing)
+	-- and every step is swept against the other panels, so the panel glides
+	-- smoothly, can't enter another panel and can't leave the screen.
+	-- The loop keeps running after release until the panel has settled.
+	local dragging = false -- mouse is held down
+	local active = false -- the ease loop is running (dragging or settling)
+	local dragStart, startPos, startAbs
+	local desired = Vector2.zero -- target top-left, absolute screen pixels
+	local curX, curY = 0, 0 -- current top-left, absolute screen pixels
+	local FOLLOW_SPEED = 18 -- higher = snappier, lower = floatier
+
+	local function bounds(size)
+		local view = self.Gui.AbsoluteSize
+		return math.max(0, view.X - size.X), math.max(0, view.Y - size.Y)
+	end
+
+	table.insert(self.Connections, RunService.RenderStepped:Connect(function(dt)
+		if not active then
+			return
+		end
+		local size = panel.AbsoluteSize
+		local alpha = 1 - math.exp(-dt * FOLLOW_SPEED)
+		local tx = curX + (desired.X - curX) * alpha
+		local ty = curY + (desired.Y - curY) * alpha
+		local nx, ny = self:_sweep(category, curX, curY, tx, ty, size.X, size.Y)
+		local moved = math.abs(nx - curX) + math.abs(ny - curY)
+		curX, curY = nx, ny
+
+		local sc = self.UIScale.Scale
+		panel.Position = UDim2.new(
+			startPos.X.Scale, startPos.X.Offset + (curX - startAbs.X) / sc,
+			startPos.Y.Scale, startPos.Y.Offset + (curY - startAbs.Y) / sc
+		)
+
+		if not dragging then
+			local dist = math.abs(desired.X - curX) + math.abs(desired.Y - curY)
+			-- settled, or stalled against another panel
+			if dist < EPS or moved < 0.05 then
+				active = false
+			end
+		end
+	end))
+
 	titleBtn.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 			dragging = true
+			active = true
+			category.Moved = true
 			self.Dragging = true
 			dragStart = input.Position
 			startPos = panel.Position
 			startAbs = panel.AbsolutePosition
+			curX, curY = startAbs.X, startAbs.Y
+			desired = startAbs
 			self.TopZ += 1
 			slot.ZIndex = self.TopZ
 			self:_hideTip()
@@ -780,14 +970,8 @@ function Library:CreateCategory(name, description)
 			local d = input.Position - dragStart
 			local size = panel.AbsoluteSize
 			local sx, sy = snap(startAbs.X + d.X, startAbs.Y + d.Y, size.X, size.Y)
-			local target = UDim2.new(
-				startPos.X.Scale, startPos.X.Offset + (sx - startAbs.X),
-				startPos.Y.Scale, startPos.Y.Offset + (sy - startAbs.Y)
-			)
-			if moveTween then
-				moveTween:Cancel()
-			end
-			moveTween = tween(panel, { Position = target }, 0.14, Enum.EasingStyle.Quint)
+			local maxX, maxY = bounds(size)
+			desired = Vector2.new(math.clamp(sx, 0, maxX), math.clamp(sy, 0, maxY))
 		end
 	end))
 	table.insert(self.Connections, UserInputService.InputEnded:Connect(function(input)
@@ -803,6 +987,30 @@ function Library:CreateCategory(name, description)
 			end
 		end
 	end))
+
+	-- Pushes the panel back on screen (after a resize, collapse, expand, rescale...)
+	-- Only panels that were moved by hand are touched; the others belong to the layout.
+	function category:Clamp()
+		if not self.Moved or active then
+			return
+		end
+		local size, pos = panel.AbsoluteSize, panel.AbsolutePosition
+		if size.X <= 0 or size.Y <= 0 then
+			return
+		end
+		local maxX, maxY = bounds(size)
+		local x = math.clamp(pos.X, 0, maxX)
+		local y = math.clamp(pos.Y, 0, maxY)
+		local dx, dy = x - pos.X, y - pos.Y
+		if math.abs(dx) > EPS or math.abs(dy) > EPS then
+			local sc = self.Library.UIScale.Scale
+			local p = panel.Position
+			panel.Position = UDim2.new(p.X.Scale, p.X.Offset + dx / sc, p.Y.Scale, p.Y.Offset + dy / sc)
+		end
+	end
+	panel:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+		category:Clamp()
+	end)
 
 	-- Module list (scrollbar hidden, still scrolls with the wheel) -------
 	local scroll = create("ScrollingFrame", {
@@ -857,6 +1065,9 @@ function Library:CreateCategory(name, description)
 	category.Slot = slot
 	category.Panel = panel
 	category.Scroll = scroll
+
+	-- one more category = the row got wider, refit the UI
+	self:_updateScale()
 	return category
 end
 
@@ -1092,7 +1303,7 @@ function Category:CreateModule(opts)
 	end
 
 	local function targetHeight()
-		return settings.AbsoluteSize.Y + gap
+		return settings.AbsoluteSize.Y / lib.UIScale.Scale + gap
 	end
 
 	-- while open and not mid-animation, the clip follows the settings height
@@ -1904,6 +2115,7 @@ function Library:GetConfigData()
 	for _, cat in ipairs(self.Categories) do
 		data.Categories[cat.Name] = {
 			Collapsed = cat.Collapsed,
+			Moved = cat.Moved,
 			X = cat.Panel.Position.X.Offset,
 			Y = cat.Panel.Position.Y.Offset,
 		}
@@ -1935,6 +2147,12 @@ function Library:ApplyConfigData(data)
 		if c then
 			if type(c.X) == "number" and type(c.Y) == "number" then
 				cat.Panel.Position = UDim2.fromOffset(c.X, c.Y)
+				cat.Moved = (c.X ~= 0 or c.Y ~= 0 or c.Moved == true)
+				-- the saved spot may be off screen on this resolution
+				task.defer(function()
+					RunService.Heartbeat:Wait()
+					cat:Clamp()
+				end)
 			end
 			if c.Collapsed ~= nil and c.Collapsed ~= cat.Collapsed then
 				cat:SetCollapsed(c.Collapsed)
@@ -2122,6 +2340,9 @@ local UI = Library.new({
 	ToggleKey = Enum.KeyCode.RightShift,
 	StartVisible = false,
 	-- Scale = 1.15,
+	-- AutoScale = true, -- shrink the UI so every category fits the screen
+	-- MinScale = 0.35, -- never shrink below this
+	-- MaxScale = 1, -- never grow above this
 	-- AccentColor = Color3.fromRGB(52, 150, 45), -- the "green" (modules, toggles, sliders)
 	-- AccentColor2 = Color3.fromRGB(36, 150, 140), -- gradient end colour
 	-- Gradient = false, -- use a gradient between the two accent colours
