@@ -1,4 +1,4 @@
-## Revali Gui Library — Documentation
+# Revali Gui Library — Documentation
 
 A Roblox UI library with draggable panels, toggleable modules with changeable settings, keybinds, notifications, tooltips, accents, gradient, rainbow theming and manual config saving.
 
@@ -16,7 +16,7 @@ A Roblox UI library with draggable panels, toggleable modules with changeable se
 - [Tips and gotchas](#tips-and-gotchas)
 - [Full example](#full-example)
 
-# Executor Functionality
+## Executor Functionality
 Most executors are natively support Revali's Gui Library; However, if for any reason a executor cannot run the library, needed functions are listed below:
 - writefile, readfile, isfile, isfolder, makefolder, listfiles, delfile
   
@@ -383,7 +383,7 @@ UI:Notify({
 
 Both lines are truncated with an ellipsis when too long, so keep titles short.
 
-# Send and Unload
+## Send and Unload
 Sends a notification, then unloads the entire library. Useful to clean up code for players trying to execute this script on unsupported executors.
 
 ```lua
