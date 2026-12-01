@@ -10,6 +10,7 @@
 	- Mark a module as new: CreateModule({ New = true }) or Module:SetNew(true/false) -> blue "NEW" pill left of the bind pill
 	- Settings: Toggle, Slider, Dropdown, Keybind, TextBox, Button, Label
 	- Notifications (bottom right): UI:Notify({Title, Text, Duration, Type})
+	- UI:SendAndUnload({Title, Text, Duration, Type}) = same as Notify, then hides and destroys the whole UI after it
 	- Tooltips (instant): add Description = "..." to modules, categories and any option
 	- Accent: Library.new({ AccentColor, AccentColor2, Gradient = true, Rainbow = true, RainbowSpeed = 0.15 })
 	  or at runtime: UI:SetAccent(c1, c2) / UI:SetGradient(true) / UI:SetRainbow(true)
@@ -488,10 +489,50 @@ function Library:Toggle(state)
 end
 
 function Library:Unload()
+	if self.Unloaded then
+		return
+	end
+	self.Unloaded = true
 	for _, c in ipairs(self.Connections) do
 		c:Disconnect()
 	end
+	self.Connections = {}
 	self.Gui:Destroy()
+end
+
+-- SendAndUnload({ Title, Text, Duration, Type })
+-- Takes the same parameters as Notify. The menu is hidden and every hotkey is
+-- disabled right away, the notification plays out in full, and then the whole
+-- UI is destroyed. Works even if no category has been created yet, so it can be
+-- used for early exits (wrong place, unsupported game, ...).
+function Library:SendAndUnload(o)
+	if self.Unloaded or self.Unloading then
+		return
+	end
+	self.Unloading = true
+	o = o or {}
+	local duration = o.Duration or 4
+
+	-- the menu itself goes away immediately and can't be used any more
+	self.Listening = nil
+	self.Visible = false
+	self.Holder.Visible = false
+	self:_hideTip()
+	if self.Blur:IsA("ImageLabel") then
+		tween(self.Blur, { ImageTransparency = 1 }, 0.25)
+	else
+		tween(self.Blur, { BackgroundTransparency = 1 }, 0.25)
+	end
+	for _, c in ipairs(self.Connections) do
+		c:Disconnect()
+	end
+	self.Connections = {}
+
+	-- show the notification, then unload once it has slid out again
+	self:Notify(o)
+	task.delay(duration + 0.6, function()
+		self:Unload()
+	end)
 end
 
 ---------------------------------------------------------------------
