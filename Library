@@ -15,6 +15,7 @@
 	- Accent: Library.new({ AccentColor, AccentColor2, Gradient = true, Rainbow = true, RainbowSpeed = 0.15 })
 	  or at runtime: UI:SetAccent(c1, c2) / UI:SetGradient(true) / UI:SetRainbow(true)
 	- Module:CreateColorPicker({ Name, Default = Color3, Callback = function(color) end })
+	  (left OR right click the header to open / close the picker)
 	- Saving (manual, never automatic): UI:SaveConfig(name) / UI:LoadConfig(name) / UI:DeleteConfig(name) / UI:ListConfigs()
 	  Category:CreateConfigModule() adds a ready-made Save / Load / Delete panel. Library.new({ SaveFolder = "MyHub" })
 	- Size: Library.new({ Scale = 1.02 }) scales every size and text (default 1.02)
@@ -563,9 +564,27 @@ function Library:_updateScale()
 	self.NotifScale.Scale = small
 	self.TipScale.Scale = small
 
-	-- panels that were moved by hand must stay on screen after the resize
+	-- Once the layout has settled on the new scale: recalculate every panel height,
+	-- put hand-moved panels back at their relative screen position, keep them on screen.
+	-- (Rescaling blocks the per-panel clamp while the layout is mid-change.)
+	self.Rescaling = true
+	self.RescaleToken = (self.RescaleToken or 0) + 1
+	local token = self.RescaleToken
 	task.spawn(function()
 		RunService.Heartbeat:Wait()
+		RunService.Heartbeat:Wait()
+		if token ~= self.RescaleToken or self.Unloaded then
+			return
+		end
+		for _, cat in ipairs(self.Categories) do
+			cat:Refit()
+			cat:Restore()
+		end
+		RunService.Heartbeat:Wait()
+		if token ~= self.RescaleToken or self.Unloaded then
+			return
+		end
+		self.Rescaling = false
 		self:_clampAll()
 	end)
 end
@@ -910,6 +929,9 @@ function Library:CreateCategory(name, description)
 	-- takes the desired absolute top-left of the dragged panel and returns it
 	-- adjusted so its edges sit flush against any nearby panel
 	local function snap(x, y, w, h)
+		-- x / y / panel sizes are screen pixels, so the snap distances must be too
+		local sc = self.UIScale.Scale
+		local snapDist, snapGap = snapDist * sc, snapGap * sc
 		local bestX, bestY = snapDist, snapDist
 		local outX, outY = x, y
 		for _, other in ipairs(self.Categories) do
@@ -979,6 +1001,7 @@ function Library:CreateCategory(name, description)
 			-- settled, or stalled against another panel
 			if dist < EPS or moved < 0.05 then
 				active = false
+				category:SaveFrac()
 			end
 		end
 	end))
@@ -1032,7 +1055,7 @@ function Library:CreateCategory(name, description)
 	-- Pushes the panel back on screen (after a resize, collapse, expand, rescale...)
 	-- Only panels that were moved by hand are touched; the others belong to the layout.
 	function category:Clamp()
-		if not self.Moved or active then
+		if not self.Moved or active or self.Library.Rescaling then
 			return
 		end
 		local size, pos = panel.AbsoluteSize, panel.AbsolutePosition
@@ -1047,7 +1070,37 @@ function Library:CreateCategory(name, description)
 			local sc = self.Library.UIScale.Scale
 			local p = panel.Position
 			panel.Position = UDim2.new(p.X.Scale, p.X.Offset + dx / sc, p.Y.Scale, p.Y.Offset + dy / sc)
+			local view = self.Library.Gui.AbsoluteSize
+			if view.X > 0 and view.Y > 0 then
+				self.FracX, self.FracY = x / view.X, y / view.Y
+			end
 		end
+	end
+
+	-- Remembers where a hand-moved panel sits as a fraction of the screen, so it
+	-- can be put back at the same relative spot when the window / scale changes.
+	function category:SaveFrac()
+		local view = self.Library.Gui.AbsoluteSize
+		if view.X <= 0 or view.Y <= 0 then
+			return
+		end
+		local pos = panel.AbsolutePosition
+		self.FracX, self.FracY = pos.X / view.X, pos.Y / view.Y
+	end
+
+	-- Moves a hand-moved panel back to its remembered screen fraction.
+	function category:Restore()
+		if not self.Moved or active or not self.FracX then
+			return
+		end
+		local view = self.Library.Gui.AbsoluteSize
+		local sc = self.Library.UIScale.Scale
+		local pos = panel.AbsolutePosition
+		local p = panel.Position
+		panel.Position = UDim2.new(
+			p.X.Scale, p.X.Offset + (self.FracX * view.X - pos.X) / sc,
+			p.Y.Scale, p.Y.Offset + (self.FracY * view.Y - pos.Y) / sc
+		)
 	end
 	panel:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
 		category:Clamp()
@@ -1070,10 +1123,27 @@ function Library:CreateCategory(name, description)
 	local layout = listLayout(S(7))
 	layout.Parent = scroll
 
+	-- Height of all module rows in LOCAL units (AbsoluteSize is in screen pixels
+	-- and already includes the UIScale, so it is divided back out here).
+	local function contentHeight()
+		local sc = self.UIScale.Scale
+		local total, count = 0, 0
+		for _, m in ipairs(category.Modules) do
+			if m.Container then
+				total += m.Container.AbsoluteSize.Y / sc
+				count += 1
+			end
+		end
+		if count > 1 then
+			total += (count - 1) * S(7) -- the list layout gap
+		end
+		return total
+	end
+
 	local function apply(animate)
 		local h = 0
 		if not category.Collapsed then
-			h = math.min(layout.AbsoluteContentSize.Y + padTop + padBottom, S(Theme.PanelMaxHeight))
+			h = math.min(contentHeight() + padTop + padBottom, S(Theme.PanelMaxHeight))
 		end
 		local scrollSize = UDim2.new(1, 0, 0, h)
 		local panelSize = UDim2.fromOffset(panelWidth, titleHeight + h)
@@ -1091,6 +1161,11 @@ function Library:CreateCategory(name, description)
 		apply(false)
 	end)
 	apply(false)
+
+	-- recalculates the panel height (used after the UI scale changed)
+	function category:Refit()
+		apply(false)
+	end
 
 	function category:SetCollapsed(state)
 		self.Collapsed = state
@@ -1950,10 +2025,13 @@ function Module:CreateColorPicker(o)
 		end
 	end))
 
-	head.MouseButton1Click:Connect(function()
+	-- left OR right click on the header opens / closes the picker
+	local function toggleBody()
 		body.Visible = not body.Visible
 		self.Library:_hideTip()
-	end)
+	end
+	head.MouseButton1Click:Connect(toggleBody)
+	head.MouseButton2Click:Connect(toggleBody)
 	self.Library:AddTooltip(head, o.Description)
 
 	function option:Set(color, silent)
@@ -2192,6 +2270,7 @@ function Library:ApplyConfigData(data)
 				-- the saved spot may be off screen on this resolution
 				task.defer(function()
 					RunService.Heartbeat:Wait()
+					cat:SaveFrac()
 					cat:Clamp()
 				end)
 			end
@@ -2371,151 +2450,5 @@ function Category:CreateConfigModule(opts)
 	refresh()
 	return module
 end
-
----------------------------------------------------------------------
--- DEMO (toggle: change --[==[ to ---[==[ on the next line to enable it)
----------------------------------------------------------------------
---[==[
-local UI = Library.new({
-	Name = "VapeStyleUI",
-	ToggleKey = Enum.KeyCode.RightShift,
-	StartVisible = false,
-	-- Scale = 1.15,
-	-- AutoScale = true, -- shrink the UI so every category fits the screen
-	-- MinScale = 0.35, -- never shrink below this
-	-- MaxScale = 1, -- never grow above this
-	-- AccentColor = Color3.fromRGB(52, 150, 45), -- the "green" (modules, toggles, sliders)
-	-- AccentColor2 = Color3.fromRGB(36, 150, 140), -- gradient end colour
-	-- Gradient = false, -- use a gradient between the two accent colours
-	-- Rainbow = false, -- start with the rainbow accent on
-	-- RainbowSpeed = 0.15, -- cycles per second
-	-- BlurImage = "rbxassetid://YOUR_BLUR_IMAGE_ID",
-})
-
-local Combat = UI:CreateCategory("Combat")
-
-local KillAura = Combat:CreateModule({
-	Name = "Kill Aura",
-	Description = "Automatically attacks players inside your attack range.",
-	New = true, -- shows the blue NEW pill
-	Callback = function(enabled)
-		print("Kill Aura:", enabled)
-		UI:Notify({ Title = "Kill Aura", Text = enabled and "Enabled" or "Disabled", Duration = 2 })
-	end,
-})
-KillAura:CreateSlider({
-	Name = "Attack Range",
-	Min = 1,
-	Max = 18,
-	Default = 14,
-	Suffix = " studs",
-	Description = "How far away targets can be.",
-	Callback = function(v)
-		print("Attack Range:", v)
-	end,
-})
-KillAura:CreateToggle({
-	Name = "No Swing Animation",
-	Default = true,
-	Description = "Skips the swing animation when attacking.",
-})
-KillAura:CreateToggle({
-	Name = "Require Mouse Down",
-	Description = "Only attacks while the left mouse button is held.",
-})
-KillAura:CreateSlider({
-	Name = "Attack Cooldown",
-	Min = 0,
-	Max = 1,
-	Default = 0.1,
-	Decimal = 2,
-	Suffix = "s",
-	Description = "Delay between each attack.",
-})
-
-local Reach = Combat:CreateModule({ Name = "Reach", Description = "Extends your hit distance." })
-Reach:CreateSlider({ Name = "Distance", Min = 1, Max = 30, Default = 18, Description = "Reach distance in studs." })
-
-local Movement = UI:CreateCategory("Movement")
-
-local Speed = Movement:CreateModule({
-	Name = "Speed",
-	Bind = Enum.KeyCode.X,
-	Description = "Moves you faster than normal.",
-})
-Speed:CreateSlider({ Name = "Speed", Min = 16, Max = 100, Default = 40, Description = "Movement speed." })
-Speed:CreateDropdown({
-	Name = "Mode",
-	Options = { "Velocity", "CFrame", "WalkSpeed" },
-	Default = "CFrame",
-	Description = "How the speed is applied.",
-})
-Speed:CreateKeybind({
-	Name = "Boost Key",
-	Description = "Press to trigger a short boost.",
-	Callback = function()
-		UI:Notify({ Title = "Speed", Text = "Boost!", Duration = 2, Type = "Warning" })
-	end,
-})
-
-local Fly = Movement:CreateModule({ Name = "Fly", Description = "Lets you fly." })
-Fly:CreateTextBox({ Name = "Note", Placeholder = "type here...", Description = "Any text you like." })
-Fly:CreateButton({
-	Name = "Reset Position",
-	Description = "Teleports you back to spawn.",
-	Callback = function()
-		UI:Notify({ Title = "Fly", Text = "Position reset.", Duration = 3, Type = "Error" })
-	end,
-})
-Fly:CreateLabel("Right click a module to open its settings.")
-
-local Interface = UI:CreateCategory("Interface")
-local GUI = Interface:CreateModule({ Name = "GUI", Description = "Appearance of this UI.", Expanded = true })
-GUI:CreateToggle({
-	Name = "Rainbow",
-	Description = "Cycles the accent colour through the rainbow.",
-	Callback = function(v)
-		UI:SetRainbow(v)
-	end,
-})
-GUI:CreateToggle({
-	Name = "Gradient",
-	Description = "Blends the accent colour into a second colour.",
-	Callback = function(v)
-		UI:SetGradient(v)
-	end,
-})
-GUI:CreateColorPicker({
-	Name = "Accent Color",
-	Default = Theme.On,
-	Description = "Main accent colour (modules, toggles, sliders).",
-	Callback = function(c)
-		UI:SetAccent(c)
-	end,
-})
-GUI:CreateColorPicker({
-	Name = "Gradient Color",
-	Default = Theme.On2,
-	Description = "Second colour used when Gradient is on.",
-	Callback = function(c)
-		UI:SetAccent(nil, c)
-	end,
-})
-GUI:CreateSlider({
-	Name = "Rainbow Speed",
-	Min = 1,
-	Max = 100,
-	Default = 15,
-	Suffix = "%",
-	Description = "How fast the rainbow cycles.",
-	Callback = function(v)
-		UI.RainbowSpeed = v / 100
-	end,
-})
-
-Interface:CreateConfigModule()
-
--- Read values anywhere: UI.Flags["Kill Aura"]["Attack Range"], UI.Flags["Kill Aura"].Enabled
---]==]
 
 return Library
