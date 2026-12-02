@@ -228,6 +228,33 @@ Category.__index = Category
 local Module = {}
 Module.__index = Module
 
+-- Full frame of a category panel in screen pixels: x, y, width, height.
+-- The height always runs to the END OF THE CONTAINER (title + every module +
+-- the bottom padding below the last module button), so dragging and collision use
+-- the whole frame and never stop at the end of a button.
+function Category:GetRect()
+	local panel = self.Panel
+	if not panel then
+		return 0, 0, 0, 0
+	end
+	local pos, size = panel.AbsolutePosition, panel.AbsoluteSize
+	local h = size.Y
+	local last = self.Modules[#self.Modules]
+	if not self.Collapsed and last and last.Container and self.TitleHeight then
+		local sc = self.Library.UIScale.Scale
+		local c = last.Container
+		local bottom = c.AbsolutePosition.Y + c.AbsoluteSize.Y + self.BottomPad * sc
+		local maxH = (self.TitleHeight + S(Theme.PanelMaxHeight)) * sc
+		h = math.max(h, math.min(bottom - pos.Y, maxH))
+	end
+	return pos.X, pos.Y, size.X, h
+end
+
+local function rectOf(category)
+	local x, y, w, h = category:GetRect()
+	return Vector2.new(x, y), Vector2.new(w, h)
+end
+
 function Library.new(config)
 	config = config or {}
 	Theme.Scale = config.Scale or Theme.Scale
@@ -615,7 +642,7 @@ end
 
 -- True when the rectangle overlaps the panel of `other` (touching edges don't count)
 local function overlapsPanel(x, y, w, h, other)
-	local op, os = other.Panel.AbsolutePosition, other.Panel.AbsoluteSize
+	local op, os = rectOf(other)
 	return x < op.X + os.X - EPS and x + w > op.X + EPS and y < op.Y + os.Y - EPS and y + h > op.Y + EPS
 end
 
@@ -634,7 +661,7 @@ function Library:_sweep(category, fx, fy, tx, ty, w, h)
 	if tx ~= fx then
 		for _, other in ipairs(self.Categories) do
 			if other ~= category then
-				local op, os = other.Panel.AbsolutePosition, other.Panel.AbsoluteSize
+				local op, os = rectOf(other)
 				local oL, oR, oT, oB = op.X, op.X + os.X, op.Y, op.Y + os.Y
 				if fy < oB - EPS and fy + h > oT + EPS then
 					if tx > fx then
@@ -656,7 +683,7 @@ function Library:_sweep(category, fx, fy, tx, ty, w, h)
 	if ty ~= fy then
 		for _, other in ipairs(self.Categories) do
 			if other ~= category then
-				local op, os = other.Panel.AbsolutePosition, other.Panel.AbsoluteSize
+				local op, os = rectOf(other)
 				local oL, oR, oT, oB = op.X, op.X + os.X, op.Y, op.Y + os.Y
 				if x < oR - EPS and x + w > oL + EPS then
 					if ty > fy then
@@ -948,7 +975,7 @@ function Library:CreateCategory(name, description)
 		local outX, outY = x, y
 		for _, other in ipairs(self.Categories) do
 			if other ~= category then
-				local op, os = other.Panel.AbsolutePosition, other.Panel.AbsoluteSize
+				local op, os = rectOf(other)
 				local vOverlap = y < op.Y + os.Y + snapDist and y + h > op.Y - snapDist
 				local hOverlap = x < op.X + os.X + snapDist and x + w > op.X - snapDist
 				if vOverlap then
@@ -994,7 +1021,8 @@ function Library:CreateCategory(name, description)
 		if not active then
 			return
 		end
-		local size = panel.AbsoluteSize
+		local _, _, rw, rh = category:GetRect()
+		local size = Vector2.new(rw, rh)
 		local alpha = 1 - math.exp(-dt * FOLLOW_SPEED)
 		local tx = curX + (desired.X - curX) * alpha
 		local ty = curY + (desired.Y - curY) * alpha
@@ -1044,7 +1072,8 @@ function Library:CreateCategory(name, description)
 	table.insert(self.Connections, UserInputService.InputChanged:Connect(function(input)
 		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
 			local d = input.Position - dragStart
-			local size = panel.AbsoluteSize
+			local _, _, rw, rh = category:GetRect()
+			local size = Vector2.new(rw, rh)
 			local sx, sy = snap(startAbs.X + d.X, startAbs.Y + d.Y, size.X, size.Y)
 			local maxX, maxY = bounds(size)
 			desired = Vector2.new(math.clamp(sx, 0, maxX), math.clamp(sy, 0, maxY))
@@ -1070,7 +1099,8 @@ function Library:CreateCategory(name, description)
 		if not self.Moved or active or self.Library.Rescaling then
 			return
 		end
-		local size, pos = panel.AbsoluteSize, panel.AbsolutePosition
+		local px, py, sw, sh = self:GetRect()
+		local size, pos = Vector2.new(sw, sh), Vector2.new(px, py)
 		if size.X <= 0 or size.Y <= 0 then
 			return
 		end
@@ -1193,6 +1223,8 @@ function Library:CreateCategory(name, description)
 	category.Slot = slot
 	category.Panel = panel
 	category.Scroll = scroll
+	category.TitleHeight = titleHeight
+	category.BottomPad = padBottom
 
 	-- one more category = the row got wider, refit the UI
 	self:_updateScale()
@@ -1289,6 +1321,12 @@ function Category:CreateModule(opts)
 		LayoutOrder = #self.Modules,
 		Parent = self.Scroll,
 	}, { listLayout(0) })
+	-- the panel height follows the real size of every module row
+	container:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+		if self.Refit then
+			self:Refit()
+		end
+	end)
 
 	local rowHeight = S(36)
 	local button = create("TextButton", {
@@ -2043,13 +2081,43 @@ function Module:CreateColorPicker(o)
 		self.Library:_hideTip()
 	end
 	head.MouseButton1Click:Connect(toggleBody)
-	-- right click is read from the raw input instead of MouseButton2Click, which
-	-- did not fire reliably on this button
-	head.InputBegan:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton2 then
-			toggleBody()
+
+	-- Right click: the GUI button events for right click never reached this row, so
+	-- it is detected from the raw mouse input and hit-tested against the header.
+	local function inside(obj, p)
+		local a, s = obj.AbsolutePosition, obj.AbsoluteSize
+		return p.X >= a.X and p.X <= a.X + s.X and p.Y >= a.Y and p.Y <= a.Y + s.Y
+	end
+	table.insert(self.Library.Connections, UserInputService.InputBegan:Connect(function(input)
+		if input.UserInputType ~= Enum.UserInputType.MouseButton2 or not self.Library.Visible then
+			return
 		end
-	end)
+		-- the row must really be on screen (every parent visible)
+		local gui = self.Library.Gui
+		local cur = head
+		while cur and cur ~= gui do
+			if cur:IsA("GuiObject") and not cur.Visible then
+				return
+			end
+			cur = cur.Parent
+		end
+		if cur ~= gui then
+			return
+		end
+		local p = UserInputService:GetMouseLocation()
+		if not inside(head, p) then
+			return
+		end
+		-- ...and not scrolled / clipped out of its panel or the opening animation
+		if self.Category and self.Category.Scroll and not inside(self.Category.Scroll, p) then
+			return
+		end
+		local clipFrame = self.Settings.Parent
+		if clipFrame and clipFrame.ClipsDescendants and not inside(clipFrame, p) then
+			return
+		end
+		toggleBody()
+	end))
 	self.Library:AddTooltip(head, o.Description)
 
 	function option:Set(color, silent)
