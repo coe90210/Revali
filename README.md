@@ -17,8 +17,7 @@ A Roblox UI library with draggable panels, toggleable modules with changeable se
 - [Full example](#full-example)
 
 ## Revali Marker
-This is a new addition to any library. Let's say you created a popular script for a game, and you are running into other users using your script; with marker, you are able to 'tag' the localplayer, which is replicated to all clients. With that being said, you are able to detect ANY user using Revali by the client.
-BE CAUTIOUS! If Revali can detect animation, so can GAMES! Make sure you are using Marker library in a game that is not yet aware of the detection. 
+Revali Marker is a new addition for any UI Library; Revali Marker allows you to detect users who are using Revali. **PLEASE NOTE** because of the method used to replicate Revali users, games can detect the Revali Marker! Use in games you are sure won't implement a detection for this. 
 
 ## Executor Functionality
 Most executors are natively support Revali's Gui Library; However, if for any reason a executor cannot run the library, needed functions are listed below:
