@@ -37,15 +37,13 @@ end
 
 local function getAnimator(char)
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	return hum and hum:FindFirstChildOfClass("Animator")
+	return hum and hum.Animator
 end
 
 local function clearTracks()
-	for _, track in ipairs(tracks) do
-		pcall(function()
-			track:Stop(0)
-			track:Destroy()
-		end)
+	for _, track in tracks do
+		track:Stop(0)
+		track:Destroy()
 	end
 	tracks = {}
 end
@@ -55,8 +53,8 @@ local function emit(char)
 	local mine = token
 	clearTracks()
 
-	local hum = char:WaitForChild("Humanoid", 10)
-	local animator = hum and hum:WaitForChild("Animator", 10)
+	local hum = char:WaitForChild("Humanoid")
+	local animator = hum and hum.Animator
 	if not animator or mine ~= token or not sending then
 		return
 	end
@@ -64,15 +62,11 @@ local function emit(char)
 	for _, id in ipairs(RevaliMarker.MarkerIds) do
 		local anim = Instance.new("Animation")
 		anim.AnimationId = "rbxassetid://" .. id
-		local ok, track = pcall(function()
-			return animator:LoadAnimation(anim)
-		end)
-		if ok and track then
-			track.Priority = RevaliMarker.Priority
-			track.Looped = true
-			track:Play(0, RevaliMarker.Weight, 1)
-			table.insert(tracks, track)
-		end
+		animator:LoadAnimation(anim)
+		track.Priority = RevaliMarker.Priority
+		track.Looped = true
+		track:Play(0, RevaliMarker.Weight, 1)
+		table.insert(tracks, track)
 	end
 end
 
@@ -88,6 +82,7 @@ function RevaliMarker:SendLog()
 	if LocalPlayer.Character then
 		task.spawn(emit, LocalPlayer.Character)
 	end
+
 	table.insert(connections, LocalPlayer.CharacterAdded:Connect(function(char)
 		task.spawn(emit, char)
 	end))
@@ -101,13 +96,13 @@ function RevaliMarker:SendLog()
 			end
 			local char = LocalPlayer.Character
 			local lost = #tracks < #RevaliMarker.MarkerIds
-			for _, track in ipairs(tracks) do
+			for _, track in tracks do
 				if not track.IsPlaying then
 					lost = true
 				end
 			end
 			if lost and char then
-				pcall(emit, char)
+				emit(char)
 			end
 		end
 	end)
@@ -158,10 +153,10 @@ function RevaliMarker:IsRevaliUser(player)
 	end
 
 	local need = {}
-	for _, id in ipairs(RevaliMarker.MarkerIds) do
+	for _, id in RevaliMarker.MarkerIds do
 		need[id] = true
 	end
-	for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+	for _, track in animator:GetPlayingAnimationTracks() do
 		need[idOf(track.Animation)] = nil
 	end
 	return next(need) == nil
