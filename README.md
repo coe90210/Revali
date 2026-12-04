@@ -16,7 +16,7 @@ A Roblox UI library with draggable panels, toggleable modules with settings, key
 - [Configs](#configs)
 - [Update notification](#update-notification)
 - [Revali Marker](#revali-marker)
-- [Tips and gotchas](#tips-and-gotchas)
+- [Tips](#tips)
 - [Full example](#full-example)
 
 ---
