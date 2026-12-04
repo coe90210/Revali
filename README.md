@@ -1,6 +1,6 @@
 # Revali Gui Library — Documentation
 
-A Roblox UI library with draggable panels, toggleable modules with settings, keybinds, notifications, tooltips, accent / gradient / rainbow theming and manual config saving. It also ships with **Revali Marker**, a small separate script that lets Revali users recognise each other.
+A Roblox UI library with draggable panels, toggleable modules with settings, keybinds, notifications, tooltips, accent / gradient / rainbow theming and manual config saving. 
 
 - [Requirements](#requirements)
 - [Quick start](#quick-start)
