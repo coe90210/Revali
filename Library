@@ -2204,6 +2204,20 @@ function Library:_ensureFolders()
 	end
 end
 
+-- Check if the revali library has updated
+function Library:_checkUpdate()
+	if not hasFS() then
+		return
+	end
+	local source = game:HttpGet(SOURCE_URL)
+	local path = self.Folder .. "/library_cache.lua"
+	self:_ensureFolders()
+	if isfile(path) and readfile(path) ~= source then
+		self:Notify({ Title = "Revali Library", Text = "Revali Library has updated", Duration = 5 })
+	end
+	writefile(path, source)
+end
+
 -- Snapshot of the whole UI as a plain table
 function Library:GetConfigData()
 	local data = { Version = 1, Categories = {}, Modules = {} }
@@ -2555,5 +2569,9 @@ Interface:CreateConfigModule()
 
 -- Read values anywhere: UI.Flags["Kill Aura"]["Attack Range"], UI.Flags["Kill Aura"].Enabled
 --]==]
+
+if config.CheckUpdates ~= false then
+	task.spawn(self._checkUpdate, self)
+end
 
 return Library
