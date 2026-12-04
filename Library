@@ -34,6 +34,9 @@ local TweenService = cloneref(game:GetService("TweenService"))
 local RunService = cloneref(game:GetService("RunService"))
 local HttpService = cloneref(game:GetService("HttpService"))
 
+-- # Revali Library Source
+local SOURCE_URL = "https://raw.githubusercontent.com/coe90210/Revali/refs/heads/main/Library"
+
 -- One consistent palette. Everything below is derived from these values.
 local Theme = {
 	Panel = Color3.fromRGB(24, 24, 24), -- category panels, notifications
@@ -2570,6 +2573,6 @@ Interface:CreateConfigModule()
 -- Read values anywhere: UI.Flags["Kill Aura"]["Attack Range"], UI.Flags["Kill Aura"].Enabled
 --]==]
 
-task.spawn(self._checkUpdate, self)
+
 
 return Library
