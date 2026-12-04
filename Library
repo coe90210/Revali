@@ -6,10 +6,10 @@
 	  * panels can NOT overlap each other and can NOT be dragged off screen
 	    (Library.new({ AllowOverlap = true }) or UI:SetOverlap(true) lets panels overlap; off-screen is always blocked)
 	  * right click the title to collapse / expand the panel
-	- Left click a module = toggle | Right click = expand/collapse settings (animated)
+	- Left click a module = toggle | Right click = expand/collapse settings (instant, no animation)
 	- Click the little bind pill on a module, then press a key (Esc/Backspace clears)
 	- Mark a module as new: CreateModule({ New = true }) or Module:SetNew(true/false) -> blue "NEW" pill left of the bind pill
-	- Settings: Toggle, Slider, Dropdown, Keybind, TextBox, Button, Label
+	- Settings: Toggle, Slider (animated), Dropdown, Keybind, TextBox, Button, Label
 	- Notifications (bottom right): UI:Notify({Title, Text, Duration, Type})
 	- UI:SendAndUnload({Title, Text, Duration, Type}) = same as Notify, then hides and destroys the whole UI after it
 	- Tooltips (instant): add Description = "..." to modules, categories and any option
@@ -18,7 +18,8 @@
 	- Module:CreateColorPicker({ Name, Default = Color3, Callback = function(color) end })
 	  (left OR right click the header to open / close the picker)
 	- Saving (manual, never automatic): UI:SaveConfig(name) / UI:LoadConfig(name) / UI:DeleteConfig(name) / UI:ListConfigs()
-	  Category:CreateConfigModule() adds a ready-made Save / Load / Delete panel. Library.new({ SaveFolder = "MyHub" })
+	  Category:CreateConfigModule({ Name, Default }) adds a ready-made Save / Load / Delete panel (collapsed by default,
+	  the name box starts with Default, which is "default"). Library.new({ SaveFolder = "MyHub" })
 	- Size: Library.new({ Scale = 1.02 }) scales every size and text (default 1.02)
 	- Auto fit: the whole UI is placed under a UIScale that shrinks it so every category fits the screen.
 	  Library.new({ AutoScale = true, MinScale = 0.35, MaxScale = 1 })
@@ -102,8 +103,8 @@ local function listLayout(gap)
 	})
 end
 
--- Adds a real UIShadow to a frame. Wrapped in pcall so the script still runs
--- on a client where the UIShadow class isn't available yet.
+-- Adds a real UIShadow to a frame. This is the one pcall that stays: the UIShadow
+-- class isn't available on every client yet, and without it the whole UI would fail.
 local function shadow(inst, blur, offset, transparency)
 	local ok, result = pcall(function()
 		local s = Instance.new("UIShadow")
@@ -123,12 +124,10 @@ local function tween(obj, props, time, style)
 	return t
 end
 
+-- calls fn if there is one (callbacks are optional)
 local function safeCall(fn, ...)
-	if typeof(fn) == "function" then
-		local ok, err = pcall(fn, ...)
-		if not ok then
-			warn("[UI Library] callback error: " .. tostring(err))
-		end
+	if fn then
+		fn(...)
 	end
 end
 
@@ -234,13 +233,10 @@ Module.__index = Module
 -- the whole frame and never stop at the end of a button.
 function Category:GetRect()
 	local panel = self.Panel
-	if not panel then
-		return 0, 0, 0, 0
-	end
 	local pos, size = panel.AbsolutePosition, panel.AbsoluteSize
 	local h = size.Y
 	local last = self.Modules[#self.Modules]
-	if not self.Collapsed and last and last.Container and self.TitleHeight then
+	if not self.Collapsed and last and self.TitleHeight then
 		local sc = self.Library.UIScale.Scale
 		local c = last.Container
 		local bottom = c.AbsolutePosition.Y + c.AbsoluteSize.Y + self.BottomPad * sc
@@ -301,24 +297,7 @@ function Library.new(config)
 		DisplayOrder = 999,
 		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 	})
-
-	local parented = false
-	local okHui, hui = pcall(function()
-		return gethui()
-	end)
-	if okHui and hui then
-		parented = pcall(function()
-			gui.Parent = hui
-		end)
-	end
-	if not parented or not gui.Parent then
-		local okCore = pcall(function()
-			gui.Parent = game:GetService("CoreGui")
-		end)
-		if not okCore or not gui.Parent then
-			gui.Parent = Players.LocalPlayer:WaitForChild("PlayerGui")
-		end
-	end
+	gui.Parent = gethui and gethui() or game:GetService("CoreGui")
 	self.Gui = gui
 
 	-- Blur backdrop (image based, NOT a BlurEffect/UIBlur) --------------
@@ -625,10 +604,6 @@ function Library:SetScale(scale)
 	self:_updateScale()
 end
 
-function Library:GetScale()
-	return self.CurrentScale
-end
-
 -- SetOverlap(true) = panels may be dragged over each other, false = they collide
 function Library:SetOverlap(state)
 	self.AllowOverlap = state and true or false
@@ -638,12 +613,6 @@ function Library:_clampAll()
 	for _, cat in ipairs(self.Categories) do
 		cat:Clamp()
 	end
-end
-
--- True when the rectangle overlaps the panel of `other` (touching edges don't count)
-local function overlapsPanel(x, y, w, h, other)
-	local op, os = rectOf(other)
-	return x < op.X + os.X - EPS and x + w > op.X + EPS and y < op.Y + os.Y - EPS and y + h > op.Y + EPS
 end
 
 -- Moves a (w x h) rectangle from (fx, fy) towards (tx, ty) and stops it against
@@ -801,7 +770,7 @@ function Library:_showTip(owner, text)
 end
 
 function Library:AddTooltip(obj, text)
-	if typeof(text) ~= "string" or text == "" then
+	if not text or text == "" then
 		return
 	end
 	local function show()
@@ -902,16 +871,9 @@ function Library:Notify(o)
 	tween(bar, { Size = UDim2.fromScale(0, 1) }, duration, Enum.EasingStyle.Linear)
 
 	task.delay(duration, function()
-		if not wrapper.Parent then
-			return
-		end
-		local out = tween(shell, { Position = UDim2.fromOffset(offscreen, 0) }, 0.3, Enum.EasingStyle.Quint)
-		out.Completed:Wait()
-		if wrapper.Parent then
-			local collapse = tween(wrapper, { Size = UDim2.fromOffset(width, 0) }, 0.15)
-			collapse.Completed:Wait()
-			wrapper:Destroy()
-		end
+		tween(shell, { Position = UDim2.fromOffset(offscreen, 0) }, 0.3, Enum.EasingStyle.Quint).Completed:Wait()
+		tween(wrapper, { Size = UDim2.fromOffset(width, 0) }, 0.15).Completed:Wait()
+		wrapper:Destroy()
 	end)
 end
 
@@ -1169,15 +1131,12 @@ function Library:CreateCategory(name, description)
 	-- and already includes the UIScale, so it is divided back out here).
 	local function contentHeight()
 		local sc = self.UIScale.Scale
-		local total, count = 0, 0
+		local total = 0
 		for _, m in ipairs(category.Modules) do
-			if m.Container then
-				total += m.Container.AbsoluteSize.Y / sc
-				count += 1
-			end
+			total += m.Container.AbsoluteSize.Y / sc
 		end
-		if count > 1 then
-			total += (count - 1) * S(7) -- the list layout gap
+		if #category.Modules > 1 then
+			total += (#category.Modules - 1) * S(7) -- the list layout gap
 		end
 		return total
 	end
@@ -1311,8 +1270,8 @@ function Category:CreateModule(opts)
 	lib.Flags[module.Name] = module.Flags
 	table.insert(self.Modules, module)
 
-	-- no gap between the row and its settings here: the gap lives inside the
-	-- animated clip below, so it grows / shrinks together with the settings
+	-- the row on top, its settings frame right below it (the layout only adds the
+	-- gap while the settings are visible)
 	local container = create("Frame", {
 		Name = module.Name,
 		BackgroundTransparency = 1,
@@ -1320,12 +1279,10 @@ function Category:CreateModule(opts)
 		Size = UDim2.new(1, 0, 0, 0),
 		LayoutOrder = #self.Modules,
 		Parent = self.Scroll,
-	}, { listLayout(0) })
+	}, { listLayout(S(6)) })
 	-- the panel height follows the real size of every module row
 	container:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
-		if self.Refit then
-			self:Refit()
-		end
+		self:Refit()
 	end)
 
 	local rowHeight = S(36)
@@ -1439,24 +1396,15 @@ function Category:CreateModule(opts)
 		return Color3.fromRGB(18, 18, 18)
 	end, true)
 
-	-- Settings: a clip frame animates its height, the real settings frame sits inside it
-	local gap = S(6)
-	local clip = create("Frame", {
-		Name = "SettingsClip",
-		BackgroundTransparency = 1,
-		ClipsDescendants = false,
-		Size = UDim2.new(1, 0, 0, 0),
-		Visible = false,
-		LayoutOrder = 2,
-		Parent = container,
-	})
+	-- Settings: hidden until the module is expanded (instant, no animation)
 	local settings = create("Frame", {
 		Name = "Settings",
 		BackgroundColor3 = Theme.Settings,
 		AutomaticSize = Enum.AutomaticSize.Y,
-		Position = UDim2.fromOffset(0, gap),
 		Size = UDim2.new(1, 0, 0, 0),
-		Parent = clip,
+		Visible = false,
+		LayoutOrder = 2,
+		Parent = container,
 	}, { corner(S(10)), padding(S(7), S(7), S(7), S(7)), listLayout(S(6)) })
 	shadow(settings, S(8), S(3), 0.65)
 
@@ -1467,19 +1415,6 @@ function Category:CreateModule(opts)
 	local function refreshBind()
 		bindPill.Text = module.Bind and module.Bind.Name or "None"
 	end
-
-	local function targetHeight()
-		return settings.AbsoluteSize.Y / lib.UIScale.Scale + gap
-	end
-
-	-- while open and not mid-animation, the clip follows the settings height
-	-- (dropdowns, colour pickers and added options change it)
-	local animating = false
-	settings:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
-		if module.Expanded and not animating then
-			clip.Size = UDim2.new(1, 0, 0, targetHeight())
-		end
-	end)
 
 	function module:Toggle(state)
 		if state == nil then
@@ -1492,56 +1427,11 @@ function Category:CreateModule(opts)
 		safeCall(self.Callback, state)
 	end
 
-	local expandToken = 0
-	function module:SetExpanded(state, instant)
+	function module:SetExpanded(state)
 		self.Expanded = state
 		lib:_hideTip()
-		expandToken += 1
-		local token = expandToken
-
-		if instant then
-			animating = false
-			arrow.Rotation = state and 90 or 0
-			clip.ClipsDescendants = false
-			clip.Visible = state
-			clip.Size = UDim2.new(1, 0, 0, state and targetHeight() or 0)
-			return
-		end
-
-		animating = true
-		tween(arrow, { Rotation = state and 90 or 0 }, 0.2, Enum.EasingStyle.Quint)
-		clip.ClipsDescendants = true
-
-		if state then
-			clip.Visible = true
-			task.spawn(function()
-				-- wait (a few frames at most) for the settings to measure themselves
-				local n = 0
-				while settings.AbsoluteSize.Y <= 0 and n < 10 do
-					RunService.Heartbeat:Wait()
-					n += 1
-				end
-				if token ~= expandToken then
-					return
-				end
-				local t = tween(clip, { Size = UDim2.new(1, 0, 0, targetHeight()) }, 0.22, Enum.EasingStyle.Quint)
-				t.Completed:Connect(function()
-					if token == expandToken then
-						animating = false
-						clip.ClipsDescendants = false
-						clip.Size = UDim2.new(1, 0, 0, targetHeight())
-					end
-				end)
-			end)
-		else
-			local t = tween(clip, { Size = UDim2.new(1, 0, 0, 0) }, 0.22, Enum.EasingStyle.Quint)
-			t.Completed:Connect(function()
-				if token == expandToken then
-					animating = false
-					clip.Visible = false
-				end
-			end)
-		end
+		arrow.Rotation = state and 90 or 0
+		settings.Visible = state
 	end
 
 	function module:SetBind(key)
@@ -1591,7 +1481,7 @@ function Category:CreateModule(opts)
 
 	refreshBind()
 	module:SetNew(opts.New == true)
-	module:SetExpanded(opts.Expanded == true, true) -- closed by default, no animation on creation
+	module:SetExpanded(opts.Expanded == true) -- closed by default
 	if opts.Default then
 		task.defer(function()
 			module:Toggle(true)
@@ -1715,13 +1605,15 @@ function Module:CreateSlider(o)
 	end
 	lib:_bindAccent(paintFill)
 	paintFill()
+	local knobRest = UDim2.fromOffset(S(13), S(13))
+	local knobHeld = UDim2.fromOffset(S(18), S(18))
 	local knob = create("Frame", {
 		BackgroundColor3 = Theme.Text,
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(1, 0.5),
-		Size = UDim2.fromOffset(S(13), S(13)),
+		Size = knobRest,
 		Parent = fill,
-	}, { corner(S(7)) })
+	}, { create("UICorner", { CornerRadius = UDim.new(1, 0) }) })
 	shadow(knob, S(4), S(1), 0.6)
 	-- invisible button over the whole row: drag anywhere, hover anywhere for the tooltip
 	local hit = create("TextButton", {
@@ -1734,9 +1626,15 @@ function Module:CreateSlider(o)
 
 	local option = { Type = "Slider", Value = value }
 
-	local function render()
+	-- the fill glides to the new value (instant on creation)
+	local function render(animate)
 		local alpha = (max == min) and 0 or (option.Value - min) / (max - min)
-		fill.Size = UDim2.fromScale(alpha, 1)
+		local size = UDim2.fromScale(alpha, 1)
+		if animate then
+			tween(fill, { Size = size }, 0.1)
+		else
+			fill.Size = size
+		end
 		valueLabel.Text = tostring(option.Value) .. suffix
 	end
 
@@ -1745,7 +1643,7 @@ function Module:CreateSlider(o)
 		v = math.clamp(math.floor(v * mult + 0.5) / mult, min, max)
 		self.Value = v
 		module.Flags[o.Name] = v
-		render()
+		render(true)
 		if not silent then
 			safeCall(o.Callback, v)
 		end
@@ -1760,6 +1658,7 @@ function Module:CreateSlider(o)
 	hit.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 			dragging = true
+			tween(knob, { Size = knobHeld }, 0.12)
 			updateFromX(input.Position.X)
 		end
 	end)
@@ -1769,15 +1668,17 @@ function Module:CreateSlider(o)
 		end
 	end))
 	table.insert(self.Library.Connections, UserInputService.InputEnded:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
 			dragging = false
+			tween(knob, { Size = knobRest }, 0.12)
 		end
 	end))
 
 	self.Library:AddTooltip(hit, o.Description)
 
-	option:Set(value, true)
-	task.defer(safeCall, o.Callback, option.Value)
+	module.Flags[o.Name] = value
+	render(false)
+	task.defer(safeCall, o.Callback, value)
 	self.Options[o.Name] = option
 	return option
 end
@@ -1794,7 +1695,7 @@ function Module:CreateDropdown(o)
 		Size = UDim2.new(1, 0, 0, 0),
 		LayoutOrder = self:_nextOrder(),
 		Parent = self.Settings,
-	}, { listLayout(S(5)) })
+	}, { listLayout(S(6)) })
 
 	local head = create("TextButton", {
 		BackgroundColor3 = Theme.Option,
@@ -1832,7 +1733,7 @@ function Module:CreateDropdown(o)
 		Visible = false,
 		LayoutOrder = 2,
 		Parent = frame,
-	}, { corner(S(8)), padding(S(5), S(5), S(5), S(5)), listLayout(S(4)) })
+	}, { corner(S(8)), padding(S(8), S(8), S(8), S(8)), listLayout(S(5)) })
 	shadow(list, S(6), S(2), 0.7)
 
 	local function setOpen(state)
@@ -1859,7 +1760,7 @@ function Module:CreateDropdown(o)
 			Font = Theme.Font,
 			TextSize = S(15),
 			TextColor3 = Theme.Text,
-			Size = UDim2.new(1, 0, 0, S(28)),
+			Size = UDim2.new(1, 0, 0, S(30)),
 			LayoutOrder = i,
 			Parent = list,
 		}, { corner(S(6)) })
@@ -2083,10 +1984,9 @@ function Module:CreateColorPicker(o)
 	head.MouseButton1Click:Connect(toggleBody)
 
 	-- Right click: decided by the header's own hover state (MouseEnter / MouseLeave).
-	-- Roblox hit-tests that itself (z-order, clipping, scrolling). The previous version
-	-- compared mouse coordinates with AbsolutePosition, which can be off by the top
-	-- bar inset (~36px, about one row), so right clicking the rows next to a picker
-	-- toggled the picker instead.
+	-- Roblox hit-tests that itself (z-order, clipping, scrolling). Comparing mouse
+	-- coordinates with AbsolutePosition can be off by the top bar inset (~36px, about
+	-- one row), so right clicking the rows next to a picker toggled the picker instead.
 	local hovered = false
 	head.MouseEnter:Connect(function()
 		hovered = true
@@ -2275,13 +2175,7 @@ local function decodeValue(x)
 		if x.t == "Color3" and type(x.v) == "table" then
 			return Color3.new(x.v[1] or 0, x.v[2] or 0, x.v[3] or 0)
 		elseif x.t == "KeyCode" then
-			if x.v then
-				local ok, key = pcall(function()
-					return Enum.KeyCode[x.v]
-				end)
-				return ok and key or nil
-			end
-			return nil
+			return x.v and Enum.KeyCode:FromName(x.v) or nil
 		end
 	end
 	return x
@@ -2340,9 +2234,6 @@ end
 
 -- Applies a snapshot. Callbacks fire as if the user changed each setting.
 function Library:ApplyConfigData(data)
-	if type(data) ~= "table" then
-		return false
-	end
 	for _, cat in ipairs(self.Categories) do
 		local c = data.Categories and data.Categories[cat.Name]
 		if c then
@@ -2364,14 +2255,7 @@ function Library:ApplyConfigData(data)
 			local m = data.Modules and data.Modules[cat.Name .. "/" .. module.Name]
 			if m and not module.NoSave then
 				if m.Bind ~= nil then
-					local key = nil
-					if m.Bind then
-						local ok, k = pcall(function()
-							return Enum.KeyCode[m.Bind]
-						end)
-						key = ok and k or nil
-					end
-					module:SetBind(key)
+					module:SetBind(m.Bind and Enum.KeyCode:FromName(m.Bind) or nil)
 				end
 				for optName, raw in pairs(m.Options or {}) do
 					local opt = module.Options[optName]
@@ -2391,15 +2275,11 @@ function Library:ApplyConfigData(data)
 			end
 		end
 	end
-	return true
 end
 
 function Library:ListConfigs()
 	local names = {}
-	if not hasFS() or typeof(listfiles) ~= "function" then
-		return names
-	end
-	pcall(function()
+	if hasFS() and typeof(listfiles) == "function" then
 		self:_ensureFolders()
 		for _, path in ipairs(listfiles(self:_configDir())) do
 			local n = tostring(path):match("([^/\\]+)%.json$")
@@ -2407,7 +2287,7 @@ function Library:ListConfigs()
 				table.insert(names, n)
 			end
 		end
-	end)
+	end
 	table.sort(names)
 	return names
 end
@@ -2417,6 +2297,8 @@ function Library:_result(ok, title, text)
 	return ok, text
 end
 
+-- Save / Load / Delete keep their pcall: file IO and JSON decoding can really fail
+-- (bad file, no permission) and the error is shown to the user as a notification.
 function Library:SaveConfig(name)
 	if not hasFS() then
 		return self:_result(false, "Save failed", "Your executor has no file functions.")
@@ -2448,8 +2330,7 @@ function Library:LoadConfig(name)
 		if not isfile(path) then
 			error('No config named "' .. name .. '".', 0)
 		end
-		local data = HttpService:JSONDecode(readfile(path))
-		self:ApplyConfigData(data)
+		self:ApplyConfigData(HttpService:JSONDecode(readfile(path)))
 	end)
 	if not ok then
 		return self:_result(false, "Load failed", tostring(err))
@@ -2466,19 +2347,15 @@ function Library:DeleteConfig(name)
 		return self:_result(false, "Delete failed", "Enter a config name first.")
 	end
 	local path = self:_configDir() .. "/" .. name .. ".json"
-	local ok, err = pcall(function()
-		if not isfile(path) then
-			error('No config named "' .. name .. '".', 0)
-		end
-		delfile(path)
-	end)
-	if not ok then
-		return self:_result(false, "Delete failed", tostring(err))
+	if not isfile(path) then
+		return self:_result(false, "Delete failed", 'No config named "' .. name .. '".')
 	end
+	delfile(path)
 	return self:_result(true, "Config deleted", 'Deleted "' .. name .. '".')
 end
 
 -- Ready-made module with a name box and Save / Load / Delete / Refresh buttons.
+-- Collapsed by default. The name box starts with opts.Default ("default" if not given).
 -- Usage: SomeCategory:CreateConfigModule()
 function Category:CreateConfigModule(opts)
 	opts = opts or {}
@@ -2486,12 +2363,12 @@ function Category:CreateConfigModule(opts)
 	local module = self:CreateModule({
 		Name = opts.Name or "Configs",
 		Description = "Save and load your settings. Nothing is saved automatically.",
-		Expanded = true,
 	})
 	module.NoSave = true -- the config panel itself is never part of a config
 
 	local nameBox = module:CreateTextBox({
 		Name = "Config Name",
+		Default = opts.Default or "default",
 		Placeholder = "my config",
 		Description = "Name of the config to save / load / delete.",
 	})
