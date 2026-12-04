@@ -1,7 +1,8 @@
 # Revali Gui Library — Documentation
 
-A Roblox UI library with draggable panels, toggleable modules with changeable settings, keybinds, notifications, tooltips, accents, gradient, rainbow theming and manual config saving.
+A Roblox UI library with draggable panels, toggleable modules with settings, keybinds, notifications, tooltips, accent / gradient / rainbow theming and manual config saving. It also ships with **Revali Marker**, a small separate script that lets Revali users recognise each other.
 
+- [Requirements](#requirements)
 - [Quick start](#quick-start)
 - [How the UI works](#how-the-ui-works-for-users)
 - [Library](#library)
@@ -13,59 +14,69 @@ A Roblox UI library with draggable panels, toggleable modules with changeable se
 - [Theming](#theming)
 - [Flags](#flags)
 - [Configs](#configs)
+- [Update notification](#update-notification)
+- [Revali Marker](#revali-marker)
 - [Tips and gotchas](#tips-and-gotchas)
 - [Full example](#full-example)
 
-## Revali Marker
-Revali Marker is a new addition for any UI Library; Revali Marker allows you to detect users who are using Revali. **PLEASE NOTE** because of the method used to replicate Revali users, games can detect the Revali Marker! Use in games you are sure won't implement a detection for this. 
+---
 
-## Executor Functionality
-Most executors are natively support Revali's Gui Library; However, if for any reason a executor cannot run the library, needed functions are listed below:
-- writefile, readfile, isfile, isfolder, makefolder, listfiles, delfile
-  
+## Requirements
+
+Most executors support the library out of the box. If one doesn't, these are the functions it relies on:
+
+| Feature | Needs |
+|---|---|
+| Loading the library | `game:HttpGet`, `loadstring` |
+| Parenting the UI | `gethui` (falls back to `CoreGui`) |
+| Saving / loading configs | `writefile`, `readfile`, `isfile`, `isfolder`, `makefolder` |
+| Listing configs | `listfiles` |
+| Deleting configs | `delfile` |
+| Update notification | `game:HttpGet` plus the config file functions |
+
+If the file functions are missing, the UI still works. Saving, loading and the update check simply report that they can't run (or stay silent in the case of the update check).
+
 ---
 
 ## Quick start
 
 ```lua
--- Get the Libraries' Loadstring
+-- Load the library
 local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/coe90210/Revali/refs/heads/main/Library"))()
 
--- Create a new UI by calling Library.new({}) and providing a table for parameters
+-- Create the UI. Every key in the table is optional.
 local UI = Library.new({
 	Name = "MyHub",
 	ToggleKey = Enum.KeyCode.RightShift,
 })
 
--- By calling Library.new returns all the functionality to get started.
--- Start by first creating a category
-local Combat = UI:CreateCategory("Combat") -- "Combat" is your category name, and the text that's gonna display
+-- A category is one draggable panel
+local Combat = UI:CreateCategory("Combat")
 
--- Now that you got your first category, Define a variable by calling CreateModule
-
+-- A module is one row inside a category
 local KillAura = Combat:CreateModule({
-	Name = "Killaura",  -- Name of the module. Text that gets displayed
-	Description = "Attacks nearby players.", -- Tooltip that appears when hovered
-	New = false, -- (OPTIONAL) When set to true displays a NEW label that tells your users this feature is new
-	Callback = function(enabled) -- Happens when pressed. Enabled is a boolean; true or false
+	Name = "Killaura",                       -- text on the row (also the key in UI.Flags)
+	Description = "Attacks nearby players.", -- tooltip on hover
+	New = false,                             -- true shows the blue NEW pill
+	Callback = function(enabled)             -- fires whenever the module is toggled
 		print("Killaura:", enabled)
 	end,
 })
 
--- This is a slider
+-- Options live inside the module's settings (right click the row to open them)
 KillAura:CreateSlider({
-	Name = "Range", -- Text that gets displayed
-	Min = 1, -- Minimum value
-	Max = 20, -- Max value 
-	Default = 14, -- Default Value
-	Suffix = " studs", -- Suffix is like what this slider goes by. Completely optional
-	Callback = function(value) -- Happens when Slider gets changed. Value is a number
+	Name = "Range",
+	Min = 1,
+	Max = 20,
+	Default = 14,
+	Suffix = " studs",
+	Callback = function(value)
 		print("Range:", value)
 	end,
 })
 ```
 
-The library returns a table with a single constructor, `Library.new(config)`. Everything else is a method on the objects it returns.
+The library returns a table with one constructor, `Library.new(config)`. Everything else is a method on the objects it returns.
 
 ---
 
@@ -75,17 +86,18 @@ The library returns a table with a single constructor, `Library.new(config)`. Ev
 |---|---|
 | Press the toggle key (default `RightShift`) | Shows / hides the whole UI |
 | Left click a module | Turns it on / off |
-| Right click a module | Expands / collapses its settings (animated) |
+| Right click a module | Opens / closes its settings (instant) |
 | Click the bind pill on a module, then press a key | Binds that key to the module |
 | Press `Esc` or `Backspace` while binding | Clears the bind |
-| Drag a category title | Moves the panel (snaps to other panels when close) |
+| Drag a category title | Moves the panel. It eases along, snaps to nearby panels and can't overlap them or leave the screen |
 | Right click a category title | Collapses / expands the panel (animated) |
 | Mouse wheel over a tall panel | Scrolls the module list |
+| Drag a slider | The fill glides to the value and the knob grows while held |
 | Hover anything with a description | Instant tooltip |
 
-A module marked **NEW** shows a blue `NEW` pill directly to the left of its bind pill.
-
-Dropdown headers show `>` while closed and `v` while open.
+- A module marked **NEW** shows a blue `NEW` pill directly to the left of its bind pill.
+- Dropdown headers show `>` while closed and `v` while open.
+- Hotkeys are ignored while you are typing in a text box.
 
 ---
 
@@ -93,24 +105,29 @@ Dropdown headers show `>` while closed and `v` while open.
 
 ### `Library.new(config) -> UI`
 
-Creates the ScreenGui and returns the library object. All config keys are optional.
-Please note some values may be inaccurate. If this is the case, Let the developer know or do a request to get this changed. 
+Creates the ScreenGui and returns the library object. All keys are optional.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `Name` | string | `"StyleUI"` | ScreenGui name. Also the startup notification title and the fallback save folder name. |
+| `Name` | string | `"StyleUI"` | ScreenGui name, startup notification title and fallback save folder name. |
 | `ToggleKey` | `Enum.KeyCode` | `RightShift` | Key that shows / hides the UI. |
 | `StartVisible` | boolean | `true` | Set `false` to start hidden. |
+| `StartupNotification` | boolean | `true` | Set `false` to skip the "Press RightShift to toggle" notification. |
 | `Scale` | number | `1.02` | Multiplies every size and text size. |
+| `AutoScale` | boolean | `true` | Shrinks the whole UI so every category fits the screen. Set `false` to use a fixed scale. |
+| `UIScale` | number | `1` | The fixed scale used when `AutoScale = false`. |
+| `MinScale` | number | `0.35` | Auto fit never shrinks below this. |
+| `MaxScale` | number | `1` | Auto fit never grows above this. |
+| `AllowOverlap` | boolean | `false` | Let panels be dragged over each other. Panels can never leave the screen. |
 | `AccentColor` | `Color3` | `(52,150,45)` | Main accent (enabled modules, toggles, slider fill, notification bar). |
 | `AccentColor2` | `Color3` | `(36,150,140)` | Second colour, used when `Gradient` is on. |
 | `Gradient` | boolean | `false` | Blend `AccentColor` into `AccentColor2`. |
 | `Rainbow` | boolean | `false` | Start with the rainbow accent on. |
 | `RainbowSpeed` | number | `0.15` | Hue cycles per second. |
-| `SaveFolder` | string | `Name` or `"RevaliGui"` | Folder used for configs. |
-| `BlurImage` | string | `""` | `rbxassetid://` image used as a backdrop. If empty a dark transparent frame is used. |
+| `SaveFolder` | string | `Name`, or `"RevaliGui"` | Folder used for configs and the update cache. |
+| `BlurImage` | string | `""` | `rbxassetid://` image used as the backdrop. If empty, a dark transparent frame is used. |
 | `BlurTransparency` | number | `0.45` | Backdrop transparency while the UI is visible. |
-| `StartupNotification` | boolean | `true` | Set `false` to skip the "Press RightShift to toggle" notification. |
+| `CheckUpdates` | boolean | `true` | Notify when the library source on GitHub has changed. See [Update notification](#update-notification). |
 
 > `Scale` and the accent colours are stored in a shared theme table, so they apply to the whole library for the session.
 
@@ -119,13 +136,16 @@ Please note some values may be inaccurate. If this is the case, Let the develope
 | Method | Description |
 |---|---|
 | `UI:CreateCategory(name, description?)` | Creates a panel. See [Category](#category). |
-| `UI:Toggle(state?)` | Show / hide the UI. No argument flips it. |
+| `UI:Toggle(state?)` | Shows / hides the UI. No argument flips it. |
 | `UI:Unload()` | Disconnects every connection and destroys the ScreenGui. |
 | `UI:Notify(options)` | Shows a notification. See [Notifications](#notifications). |
-| `UI:AddTooltip(guiObject, text)` | Attach an instant tooltip to any GuiObject. |
-| `UI:SetAccent(color, color2?)` | Change the accent at runtime. Pass `nil` to keep one of them (`UI:SetAccent(nil, c2)`). |
-| `UI:SetGradient(state)` | Turn the gradient on / off. |
-| `UI:SetRainbow(state, speed?)` | Turn rainbow on / off, optionally setting the speed. |
+| `UI:SendAndUnload(options)` | Shows a notification, hides the menu immediately, then unloads everything once it has finished. |
+| `UI:AddTooltip(guiObject, text)` | Attaches an instant tooltip to any GuiObject. |
+| `UI:SetAccent(color, color2?)` | Changes the accent at runtime. Pass `nil` to keep one of them: `UI:SetAccent(nil, c2)`. |
+| `UI:SetGradient(state)` | Turns the gradient on / off. |
+| `UI:SetRainbow(state, speed?)` | Turns rainbow on / off, optionally setting the speed. |
+| `UI:SetScale(scale?)` | Forces a fixed UI scale. `UI:SetScale(nil)` goes back to auto fit. |
+| `UI:SetOverlap(state)` | Allows / blocks panels overlapping while dragging. |
 | `UI:SaveConfig(name)` | Saves every setting. See [Configs](#configs). |
 | `UI:LoadConfig(name)` | Loads a saved config. |
 | `UI:DeleteConfig(name)` | Deletes a saved config. |
@@ -144,6 +164,21 @@ Please note some values may be inaccurate. If this is the case, Let the develope
 | `UI.Gradient` / `UI.Rainbow` | Current accent mode. |
 | `UI.RainbowSpeed` | Writable. Hue cycles per second. |
 
+### Send and Unload
+
+Use this for early exits, such as an unsupported game or executor. The menu disappears and every hotkey stops working straight away, the notification plays out in full, and then the whole UI is destroyed. It works even if no category has been created yet.
+
+```lua
+UI:SendAndUnload({
+	Title = "Revali",
+	Text = "This script doesn't support this place.",
+	Duration = 5,
+	Type = "Error", -- optional: "Warning" or "Error"
+})
+```
+
+It takes the same table as `UI:Notify`.
+
 ---
 
 ## Category
@@ -154,21 +189,19 @@ A draggable panel that holds modules.
 
 `description` is the tooltip shown on the title. The default is "Drag to move. Right click to collapse / expand."
 
-The title text is 26 base pixels (scaled by `Scale`).
-
 ### Category methods
 
 | Method | Description |
 |---|---|
 | `Category:CreateModule(options)` | Adds a module row. See [Module](#module). |
-| `Category:SetCollapsed(state)` | Collapse (`true`) or expand (`false`) the panel with an animation. |
-| `Category:CreateConfigModule(options?)` | Adds a ready-made Save / Load / Delete / Refresh module. `options.Name` changes the module name (default `"Configs"`). |
+| `Category:SetCollapsed(state)` | Collapses (`true`) or expands (`false`) the panel with an animation. |
+| `Category:CreateConfigModule(options?)` | Adds a ready-made Save / Load / Delete / Refresh module. See [Configs](#configs). |
 
 ### Category fields
 
 `Name`, `Collapsed`, `Modules` (array), `Panel`, `Slot`, `Scroll`.
 
-Panels have a maximum height of 420 base pixels. Taller content scrolls.
+Panels are 240 base pixels wide and at most 420 base pixels tall. Taller content scrolls.
 
 ---
 
@@ -180,12 +213,12 @@ A module is a row in a category. Left click toggles it, right click opens its se
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `Name` | string | `"Module"` | Text on the row. Also the key in `UI.Flags`. Keep names unique. |
+| `Name` | string | `"Module"` | Text on the row, and the key in `UI.Flags`. Keep names unique. |
 | `Description` | string | none | Tooltip on the row. |
 | `Callback` | function(enabled) | none | Fires every time the module is toggled. |
 | `Bind` | `Enum.KeyCode` | none | Initial keybind. |
 | `Default` | boolean | `false` | Start enabled. The callback fires once on the next frame. |
-| `Expanded` | boolean | `false` | Start with the settings open (no animation on creation). |
+| `Expanded` | boolean | `false` | Start with the settings open. |
 | `New` | boolean | `false` | Show the blue `NEW` pill. |
 
 ```lua
@@ -201,11 +234,11 @@ local Speed = Movement:CreateModule({
 
 | Method | Description |
 |---|---|
-| `Module:Toggle(state?)` | Enable / disable. No argument flips it. Fires `Callback`. |
-| `Module:SetExpanded(state, instant?)` | Open / close the settings. Animated unless `instant` is `true`. |
-| `Module:SetBind(key)` | Set the keybind. `nil` clears it. |
-| `Module:SetNew(state)` | Show / hide the `NEW` pill. |
-| `Module:Create<Option>(...)` | Add a control. See [Module options](#module-options). |
+| `Module:Toggle(state?)` | Enables / disables. No argument flips it. Fires `Callback`. |
+| `Module:SetExpanded(state)` | Opens / closes the settings instantly. |
+| `Module:SetBind(key)` | Sets the keybind. `nil` clears it. |
+| `Module:SetNew(state)` | Shows / hides the `NEW` pill. |
+| `Module:Create<Option>(...)` | Adds a control. See [Module options](#module-options). |
 
 ### Module fields
 
@@ -215,36 +248,36 @@ local Speed = Movement:CreateModule({
 | `Module.Enabled` | Current state. |
 | `Module.Expanded` | Whether the settings are open. |
 | `Module.IsNew` | Whether the `NEW` pill is shown. |
-| `Module.Bind` | Current `Enum.KeyCode` or `nil`. |
+| `Module.Bind` | Current `Enum.KeyCode`, or `nil`. |
 | `Module.Options` | Table of option objects, keyed by option name. |
-| `Module.Flags` | Live values for this module (same table as `UI.Flags[Module.Name]`). |
+| `Module.Flags` | Live values for this module (the same table as `UI.Flags[Module.Name]`). |
 | `Module.NoSave` | Set to `true` to exclude the module from configs. |
 
 ### The NEW pill
 
-- Blue background, white `NEW` text, fully rounded corners (the same `UICorner` as the bind pill).
-- Sits directly to the left of the bind pill. It slides into place automatically, so it still lines up when the bind text changes width.
+- Blue background, white `NEW` text and fully rounded corners, matching the bind pill.
+- Sits directly to the left of the bind pill and stays lined up when the bind text changes width.
 - The module name shortens to leave room for it.
 - Toggle it any time with `Module:SetNew(true)` / `Module:SetNew(false)`, for example to remove the tag after a few versions.
 - The colour is `Theme.New` in the library source.
-- The pill is not saved in configs. It comes from your script.
+- It is not saved in configs. It comes from your script.
 
-### Animated settings
+### Settings
 
-Right clicking a module (or calling `SetExpanded`) tweens the settings open and closed with a 0.22s Quint ease, the same timing as collapsing a category. The arrow on the row rotates with it. While the settings are open, the height follows the content, so opening a dropdown or colour picker inside it resizes smoothly with the panel.
+Right clicking a module (or calling `SetExpanded`) shows and hides its settings instantly. The arrow on the row rotates to match, and the panel resizes to fit the content. Opening a dropdown or colour picker inside the settings resizes the panel the same way.
 
 ---
 
 ## Module options
 
-All options are created on a module and shown inside its settings. Every option accepts `Description` for a tooltip. Every option is stored in `Module.Options[Name]` and returned from its create function.
+Options are created on a module and shown inside its settings. Every option accepts `Description` for a tooltip, is stored in `Module.Options[Name]` (except buttons and labels) and is returned from its create function.
 
-Option objects share:
+Shared members:
 
 | Member | Description |
 |---|---|
 | `option.Value` | Current value. |
-| `option:Set(value, silent?)` | Change the value. Fires the callback unless `silent` is `true`. |
+| `option:Set(value, silent?)` | Changes the value. Fires the callback unless `silent` is `true`. |
 | `option.Type` | `"Toggle"`, `"Slider"`, `"Dropdown"`, `"Color"`, `"Keybind"` or `"TextBox"`. |
 
 ### Toggle
@@ -258,7 +291,7 @@ Module:CreateToggle({
 })
 ```
 
-`Callback` fires on the next frame if `Default` is `true`.
+`Callback` fires once on the next frame if `Default` is `true`.
 
 ### Slider
 
@@ -281,7 +314,9 @@ Module:CreateSlider({
 | `Decimal` | `0` | Decimal places the value is rounded to. |
 | `Suffix` | `""` | Text after the value, for example `" studs"`. |
 
-`Callback` always fires once on the next frame with the starting value.
+- Drag anywhere on the row. The fill glides to the new value over 0.1 seconds and the knob grows while you hold it.
+- `option:Set(value)` animates the fill too.
+- `Callback` always fires once on the next frame with the starting value.
 
 ### Dropdown
 
@@ -295,9 +330,10 @@ Module:CreateDropdown({
 ```
 
 - The header reads `Mode: Shuffle`.
-- The arrow is `>` while the list is closed and `v` while it is open. Picking an item closes the list and resets the arrow.
+- The arrow is `>` while the list is closed and `v` while it is open. Picking an item closes the list.
+- The list opens and closes instantly.
+- Options are listed in the order given. `Default` falls back to the first option.
 - `Callback` always fires once on the next frame with the starting value.
-- Options are listed in the order given.
 
 ### Color picker
 
@@ -309,7 +345,7 @@ Module:CreateColorPicker({
 })
 ```
 
-Click the swatch row to open a saturation / value square and a hue bar. `option:Set(Color3)` updates it from code.
+Left or right click the header row to open a saturation / value square and a hue bar. `option:Set(Color3)` updates it from code.
 
 ### Keybind
 
@@ -326,9 +362,9 @@ Module:CreateKeybind({
 |---|---|
 | `Default` | Starting `Enum.KeyCode` (or `nil`). |
 | `Callback` | Runs every time the key is pressed. |
-| `OnChange` | Runs when the user rebinds (`nil` when cleared). |
+| `OnChange` | Runs when the key is rebound (`nil` when cleared). |
 
-Click the row, press a key to bind it, `Esc` / `Backspace` to clear. Hotkeys are ignored while typing in a TextBox.
+Click the row, press a key to bind it, and press `Esc` / `Backspace` to clear. `option:Set(key)` also fires `OnChange`.
 
 ### TextBox
 
@@ -341,7 +377,7 @@ Module:CreateTextBox({
 })
 ```
 
-`Callback` fires when the box loses focus. Read the latest text with `option.Value`.
+`Callback` fires when the box loses focus. Read the latest text with `option.Value`. `option:Set(text)` changes the text without firing the callback.
 
 ### Button
 
@@ -379,32 +415,18 @@ UI:Notify({
 
 | Key | Default | Description |
 |---|---|---|
-| `Title` | `"Notification"` | Bold heading. Drawn larger (23 base px) than the description (14 base px). |
-| `Text` | `""` | Description, grey, wraps to two lines and truncates after that. |
+| `Title` | `"Notification"` | Bold heading, drawn larger (23 base px) than the description (14 base px). |
+| `Text` | `""` | Grey description. It wraps to two lines and is truncated after that. |
 | `Duration` | `4` | Seconds on screen. A progress bar drains over this time. |
 | `Type` | none | `"Warning"` (amber bar), `"Error"` (red bar), or nothing for the accent colour. |
 
-Both lines are truncated with an ellipsis when too long, so keep titles short.
-
-## Send and Unload
-Sends a notification, then unloads the entire library. Useful to clean up code for players trying to execute this script on unsupported executors.
-
-```lua
-UI:SendAndUnload({
-	Title = "Revali",
-	Text = "This script doesn't support this place.",
-	Duration = 5,
-	Type = "Error", -- optional: "Warning" or "Error"
-})
-```
-
-:SendAndUnload takes your traditional notification parameters. 
+Keep titles short, since they are truncated with an ellipsis.
 
 ---
 
 ## Tooltips
 
-Add `Description = "..."` to a module, category (second argument of `CreateCategory`) or any option. The tooltip appears instantly, follows the cursor, flips side near screen edges and hides while dragging.
+Add `Description = "..."` to a module, a category (second argument of `CreateCategory`) or any option. The tooltip appears instantly, follows the cursor, flips side near screen edges and hides while dragging.
 
 For your own GuiObjects:
 
@@ -419,18 +441,19 @@ UI:AddTooltip(someButton, "Text shown on hover")
 ### Accent
 
 ```lua
-UI:SetAccent(Color3.fromRGB(120, 80, 255))          -- main colour
-UI:SetAccent(nil, Color3.fromRGB(0, 200, 255))      -- gradient end only
-UI:SetGradient(true)                                 -- blend the two
-UI:SetRainbow(true, 0.2)                             -- cycle hues
-UI:SetRainbow(false)                                 -- back to the chosen accent
+UI:SetAccent(Color3.fromRGB(120, 80, 255))      -- main colour
+UI:SetAccent(nil, Color3.fromRGB(0, 200, 255))  -- gradient end only
+UI:SetGradient(true)                            -- blend the two
+UI:SetRainbow(true, 0.2)                        -- cycle hues
+UI:SetRainbow(false)                            -- back to the chosen accent
 ```
 
-While rainbow is on, `SetAccent` stores the colours but they are not shown until rainbow is turned off.
+While rainbow is on, `SetAccent` stores the colours but they aren't shown until rainbow is turned off.
 
 ### Scale
 
-`Library.new({ Scale = 1.2 })` scales every size and text. It must be set at creation time.
+- `Library.new({ Scale = 1.2 })` scales every size and text. It has to be set at creation time.
+- Auto fit shrinks the whole UI to fit the screen. Use `AutoScale`, `MinScale` and `MaxScale` to tune it, or `UI:SetScale(0.8)` to force a value.
 
 ### Colours in the source
 
@@ -443,22 +466,20 @@ The `Theme` table at the top of the library controls the palette: `Panel`, `Modu
 `UI.Flags` is the easiest way to read settings from the rest of your script.
 
 ```lua
-UI.Flags["Killaura"].Enabled      -- module state
-UI.Flags["Killaura"].Bind         -- Enum.KeyCode or nil
-UI.Flags["Killaura"]["Range"]     -- value of the option named "Range"
+UI.Flags["Killaura"].Enabled   -- module state
+UI.Flags["Killaura"].Bind      -- Enum.KeyCode or nil
+UI.Flags["Killaura"]["Range"]  -- value of the option named "Range"
 ```
 
 Flags update immediately when the user changes anything, including when a config is loaded.
 
-> Do not name an option `Enabled` or `Bind`, since those keys are used by the module itself. Option names must also be unique inside one module.
+> Don't name an option `Enabled` or `Bind`, because the module uses those keys. Option names must be unique inside one module.
 
 ---
 
 ## Configs
 
 Saving is always manual. Nothing is saved or loaded automatically.
-
-Requires an executor with `writefile`, `readfile`, `isfile`, `isfolder` and `makefolder` (plus `listfiles` for listing and `delfile` for deleting).
 
 Files are stored at `<SaveFolder>/configs/<name>.json`. Names may contain letters, numbers, spaces, `_` and `-`. Everything else is removed.
 
@@ -469,16 +490,14 @@ UI:DeleteConfig("legit")
 print(table.concat(UI:ListConfigs(), ", "))
 ```
 
-Each call also shows a notification: a normal one on success and a red one on failure (for example "Save failed — Enter a config name first.").
+Each call shows a notification: a normal one on success and a red one on failure (for example "Save failed: Enter a config name first."). Each function also returns `ok, message`.
 
-Each save / load function returns `ok, message`.
-
-**What is saved**
+### What is saved
 
 - Panel position and collapsed state for every category.
 - For every module: enabled state, expanded state, keybind and every option (toggles, sliders, dropdowns, colours, keybinds and text boxes).
 
-**What is not saved**
+### What is not saved
 
 - Buttons and labels.
 - Modules with `NoSave = true`. The built-in config module sets this on itself.
@@ -486,10 +505,147 @@ Each save / load function returns `ok, message`.
 
 Loading fires the same callbacks as a user change.
 
-To add the ready-made panel:
+### Ready-made config panel
 
 ```lua
-Interface:CreateConfigModule()
+Settings:CreateConfigModule()
+Settings:CreateConfigModule({ Name = "Profiles", Default = "main" })
+```
+
+| Key | Default | Description |
+|---|---|---|
+| `Name` | `"Configs"` | Name of the module. |
+| `Default` | `"default"` | Text the **Config Name** box starts with. |
+
+The module is collapsed by default. It has a name box, **Save**, **Load**, **Delete** and **Refresh List** buttons, and a line listing the saved configs.
+
+---
+
+## Update notification
+
+The library can tell you when its own source has changed on GitHub, without any version numbers.
+
+- On startup it downloads the library source in the background and compares it with a copy saved at `<SaveFolder>/library_cache.lua`.
+- If they differ, it shows a **"Revali Library has updated"** notification, then saves the new copy so it only appears once per change.
+- The first run is silent because there is nothing to compare against.
+- Any change to the file counts, even a small one. GitHub's raw links can be cached for a few minutes after a push.
+- It needs the file functions listed in [Requirements](#requirements). Without them it does nothing.
+- Turn it off with `Library.new({ CheckUpdates = false })`.
+
+---
+
+## Revali Marker
+
+Revali Marker is a separate script that lets Revali users recognise each other in a server. It is not part of the UI library, and it works with any UI.
+
+```lua
+local Marker = loadstring(game:HttpGet("https://raw.githubusercontent.com/coe90210/Revali/refs/heads/main/Marker"))()
+```
+
+> **Warning:** the marker is a public, visible signal. Because of how it is replicated, a game can detect it too. Only use it in games you are sure won't check for it.
+
+### How it works
+
+- **Sending:** your character plays two Roblox-owned animations on its `Animator`. They run looped at the lowest priority (`Core`) with a weight of `0.001`, so they never override a real animation and are practically invisible.
+- **Replication:** animation tracks played on your own character replicate to the server and to other clients, so everyone can see which tracks are playing on you.
+- **Detecting:** a player counts as a Revali user only when **both** marker animations are playing on their character at the same time.
+- **Respawns:** the marker is re-sent automatically whenever your character spawns.
+- **Keep-alive:** every 2 seconds it checks that both tracks are still playing and replays them if a game stopped them.
+
+### Quick start
+
+```lua
+local Marker = loadstring(game:HttpGet("https://raw.githubusercontent.com/coe90210/Revali/refs/heads/main/Marker"))()
+
+Marker:SendLog() -- start sending the marker
+
+-- check a player
+if Marker:IsRevaliUser(somePlayer) then
+	print(somePlayer.Name .. " uses Revali")
+end
+```
+
+> The header comment in the script says `SendLog` is called automatically, but the script as published only defines it. Call `Marker:SendLog()` yourself. It's safe to call again, since it does nothing while the marker is already sending.
+
+### API
+
+| Method | Description |
+|---|---|
+| `Marker:SendLog()` | Starts sending the marker. Safe to call more than once. |
+| `Marker:StopLog()` | Stops sending, disconnects the respawn listener and removes the tracks. |
+| `Marker:IsRevaliUser(player?)` | Returns `true` if the player is playing both marker animations. |
+| `Marker:Unload()` | Stops sending and removes everything, including the global reference. |
+
+#### `IsRevaliUser(player?)`
+
+The argument can be any of:
+
+| Value | Meaning |
+|---|---|
+| a `Player` | That player. |
+| a number | A UserId. |
+| a string | The player's name. |
+| `nil` | The local player. |
+
+- It returns `false` when the player doesn't exist, has no character, or has no `Animator`.
+- It works with either `Marker:IsRevaliUser(player)` or `Marker.IsRevaliUser(player)`.
+- It only checks the animations that are playing right now, so a player who has just spawned may not register for a moment.
+
+### Settings
+
+These fields exist on the Marker table:
+
+| Field | Value | Description |
+|---|---|---|
+| `MarkerIds` | `{ 507770453, 507770677 }` | The animations that make up the marker. All of them must be playing. |
+| `Priority` | `Enum.AnimationPriority.Core` | Lowest priority, so it never overrides a real animation. |
+| `Weight` | `0.001` | Practically invisible. |
+
+> Don't change these. Detection only works between versions that use the same ids.
+
+### Re-executing and cleanup
+
+The Marker stores itself in `getgenv().RevaliMarker` (or `_G` where `getgenv` isn't available). Executing the script again unloads the previous copy first, so you never end up with two markers running.
+
+Unload it together with your UI:
+
+```lua
+local function cleanup()
+	Marker:Unload()
+	UI:Unload()
+end
+```
+
+### Examples
+
+List every Revali user in the server:
+
+```lua
+for _, plr in ipairs(game:GetService("Players"):GetPlayers()) do
+	if plr ~= game:GetService("Players").LocalPlayer and Marker:IsRevaliUser(plr) then
+		print(plr.Name .. " uses Revali")
+	end
+end
+```
+
+Notify when a Revali user is in the server:
+
+```lua
+local Players = game:GetService("Players")
+
+local function check(plr)
+	task.wait(3) -- give their character time to load
+	if Marker:IsRevaliUser(plr) then
+		UI:Notify({ Title = "Revali", Text = plr.Name .. " is using Revali", Duration = 4 })
+	end
+end
+
+for _, plr in ipairs(Players:GetPlayers()) do
+	if plr ~= Players.LocalPlayer then
+		task.spawn(check, plr)
+	end
+end
+Players.PlayerAdded:Connect(check)
 ```
 
 ---
@@ -497,12 +653,13 @@ Interface:CreateConfigModule()
 ## Tips and gotchas
 
 - **Unique names.** Module names (across the whole UI) and option names (inside a module) are used as keys for flags and configs.
-- **Create options before opening.** Options can be added any time, but add them right after creating the module so the first open animates to the right height.
-- **Callbacks are protected.** Errors inside callbacks are caught and printed as `[UI Library] callback error: ...` instead of breaking the UI.
+- **Callbacks aren't wrapped.** An error inside a callback is not caught and errors that thread. Keep callbacks simple, or wrap your own code if it can fail.
 - **Callbacks on startup.** Sliders, dropdowns and any toggle with `Default = true` call your callback once on the next frame with their starting value.
-- **Scale.** Pass `Scale` to `Library.new`. Changing the theme scale afterwards does not resize existing elements.
-- **Unloading.** Call `UI:Unload()` before re-executing your script so old connections and GUIs are removed.
-- **Executor support.** The UI parents itself to `gethui()` if available, otherwise `CoreGui`, otherwise `PlayerGui`. `UIShadow` is optional: if the class is missing the shadows are skipped.
+- **Scale.** Pass `Scale` to `Library.new`. Changing the theme scale afterwards doesn't resize existing elements.
+- **Unloading.** Call `UI:Unload()` before re-executing your script, so old connections and GUIs are removed.
+- **Parenting.** The UI parents itself to `gethui()` when available, otherwise to `CoreGui`.
+- **Shadows.** `UIShadow` is optional. If the class is missing on a client, the shadows are skipped.
+- **Don't name options `Enabled` or `Bind`.** The module uses those keys in `UI.Flags`.
 
 ---
 
@@ -510,6 +667,7 @@ Interface:CreateConfigModule()
 
 ```lua
 local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/coe90210/Revali/refs/heads/main/Library"))()
+local Marker = loadstring(game:HttpGet("https://raw.githubusercontent.com/coe90210/Revali/refs/heads/main/Marker"))()
 
 local UI = Library.new({
 	Name = "Revali",
@@ -517,6 +675,8 @@ local UI = Library.new({
 	StartVisible = false,
 	Gradient = true,
 })
+
+Marker:SendLog()
 
 -- Combat
 local Combat = UI:CreateCategory("Combat", "Fighting features.")
