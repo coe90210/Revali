@@ -2570,8 +2570,6 @@ Interface:CreateConfigModule()
 -- Read values anywhere: UI.Flags["Kill Aura"]["Attack Range"], UI.Flags["Kill Aura"].Enabled
 --]==]
 
-if config.CheckUpdates ~= false then
-	task.spawn(self._checkUpdate, self)
-end
+task.spawn(self._checkUpdate, self)
 
 return Library
