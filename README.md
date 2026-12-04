@@ -542,15 +542,7 @@ Revali Marker is a separate script that lets Revali users recognise each other i
 local Marker = loadstring(game:HttpGet("https://raw.githubusercontent.com/coe90210/Revali/refs/heads/main/Marker"))()
 ```
 
-> **Warning:** the marker is a public, visible signal. Because of how it is replicated, a game can detect it too. Only use it in games you are sure won't check for it.
-
-### How it works
-
-- **Sending:** your character plays two Roblox-owned animations on its `Animator`. They run looped at the lowest priority (`Core`) with a weight of `0.001`, so they never override a real animation and are practically invisible.
-- **Replication:** animation tracks played on your own character replicate to the server and to other clients, so everyone can see which tracks are playing on you.
-- **Detecting:** a player counts as a Revali user only when **both** marker animations are playing on their character at the same time.
-- **Respawns:** the marker is re-sent automatically whenever your character spawns.
-- **Keep-alive:** every 2 seconds it checks that both tracks are still playing and replays them if a game stopped them.
+> **Warning:** the marker is public and can replicate. Because of how it is replicated, games can detect it too. Only use it in games you are sure won't check for it.
 
 ### Quick start
 
@@ -565,7 +557,7 @@ if Marker:IsRevaliUser(somePlayer) then
 end
 ```
 
-> The header comment in the script says `SendLog` is called automatically, but the script as published only defines it. Call `Marker:SendLog()` yourself. It's safe to call again, since it does nothing while the marker is already sending.
+> The example only shows the SendLog, and how to check if a player is using Revali
 
 ### API
 
@@ -590,22 +582,8 @@ The argument can be any of:
 - It returns `false` when the player doesn't exist, has no character, or has no `Animator`.
 - It works with either `Marker:IsRevaliUser(player)` or `Marker.IsRevaliUser(player)`.
 - It only checks the animations that are playing right now, so a player who has just spawned may not register for a moment.
-
-### Settings
-
-These fields exist on the Marker table:
-
-| Field | Value | Description |
-|---|---|---|
-| `MarkerIds` | `{ 507770453, 507770677 }` | The animations that make up the marker. All of them must be playing. |
-| `Priority` | `Enum.AnimationPriority.Core` | Lowest priority, so it never overrides a real animation. |
-| `Weight` | `0.001` | Practically invisible. |
-
-> Don't change these. Detection only works between versions that use the same ids.
-
+- 
 ### Re-executing and cleanup
-
-The Marker stores itself in `getgenv().RevaliMarker` (or `_G` where `getgenv` isn't available). Executing the script again unloads the previous copy first, so you never end up with two markers running.
 
 Unload it together with your UI:
 
@@ -628,37 +606,17 @@ for _, plr in ipairs(game:GetService("Players"):GetPlayers()) do
 end
 ```
 
-Notify when a Revali user is in the server:
-
-```lua
-local Players = game:GetService("Players")
-
-local function check(plr)
-	task.wait(3) -- give their character time to load
-	if Marker:IsRevaliUser(plr) then
-		UI:Notify({ Title = "Revali", Text = plr.Name .. " is using Revali", Duration = 4 })
-	end
-end
-
-for _, plr in ipairs(Players:GetPlayers()) do
-	if plr ~= Players.LocalPlayer then
-		task.spawn(check, plr)
-	end
-end
-Players.PlayerAdded:Connect(check)
-```
-
 ---
 
-## Tips and gotchas
+## Tips 
 
-- **Unique names.** Module names (across the whole UI) and option names (inside a module) are used as keys for flags and configs.
-- **Callbacks aren't wrapped.** An error inside a callback is not caught and errors that thread. Keep callbacks simple, or wrap your own code if it can fail.
-- **Callbacks on startup.** Sliders, dropdowns and any toggle with `Default = true` call your callback once on the next frame with their starting value.
-- **Scale.** Pass `Scale` to `Library.new`. Changing the theme scale afterwards doesn't resize existing elements.
-- **Unloading.** Call `UI:Unload()` before re-executing your script, so old connections and GUIs are removed.
-- **Parenting.** The UI parents itself to `gethui()` when available, otherwise to `CoreGui`.
-- **Shadows.** `UIShadow` is optional. If the class is missing on a client, the shadows are skipped.
+- **Unique names** Module names (across the whole UI) and option names (inside a module) are used as keys for flags and configs.
+- **Callbacks aren't wrapped** An error inside a callback is not caught and errors that thread. Keep callbacks simple, or wrap your own code if it can fail.
+- **Callbacks on startup** Sliders, dropdowns and any toggle with `Default = true` call your callback once on the next frame with their starting value.
+- **Scale** Pass `Scale` to `Library.new`. Changing the theme scale afterwards doesn't resize existing elements.
+- **Unloading** Call `UI:Unload()` before re-executing your script, so old connections and GUIs are removed.
+- **Parenting** The UI parents itself to `gethui()` when available, otherwise to `CoreGui`.
+- **Shadows** `UIShadow` is optional. If the class is missing on a client, the shadows are skipped.
 - **Don't name options `Enabled` or `Bind`.** The module uses those keys in `UI.Flags`.
 
 ---
@@ -723,3 +681,6 @@ task.spawn(function()
 	end
 end)
 ```
+
+Please note: These docs are generated by Claude AI, and may not be accurate to library functionality. If you find this a issue, go find another UI Library.
+With this declaimer being said, **Revali Gui** is NOT generated by AI, Thank you.
