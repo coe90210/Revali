@@ -2573,6 +2573,7 @@ Interface:CreateConfigModule()
 -- Read values anywhere: UI.Flags["Kill Aura"]["Attack Range"], UI.Flags["Kill Aura"].Enabled
 --]==]
 
+Library:_checkUpdate()
 
 
 return Library
