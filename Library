@@ -1694,6 +1694,219 @@ function Module:CreateSlider(o)
 	self.Options[o.Name] = option
 	return option
 end
+
+-- Creates color picker
+function Module:CreateColorPicker(o)
+	local module = self
+	local default = o.Default or Color3.fromRGB(255, 255, 255)
+	local h, s, v = default:ToHSV()
+	local option = { Type = "Color", Value = default }
+	module.Flags[o.Name] = default
+	local white, black = Color3.new(1, 1, 1), Color3.new(0, 0, 0)
+
+	local frame = create("Frame", {
+		Name = o.Name,
+		BackgroundTransparency = 1,
+		AutomaticSize = Enum.AutomaticSize.Y,
+		Size = UDim2.new(1, 0, 0, 0),
+		LayoutOrder = self:_nextOrder(),
+		Parent = self.Settings,
+	}, { listLayout(S(5)) })
+
+	-- header row: name + colour swatch, click to open the picker
+	local head = create("TextButton", {
+		Name = o.Name,
+		BackgroundColor3 = Theme.Option,
+		AutoButtonColor = false,
+		Text = "",
+		Size = UDim2.new(1, 0, 0, S(32)),
+		LayoutOrder = 1,
+		Parent = frame,
+	}, { corner(S(8)) })
+	shadow(head, S(6), S(2), 0.7)
+	newText({
+		Text = o.Name,
+		TextColor3 = Theme.SubText,
+		Position = UDim2.fromOffset(S(10), 0),
+		Size = UDim2.new(1, -S(60), 1, 0),
+		Parent = head,
+	})
+	local swatch = create("Frame", {
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -S(8), 0.5, 0),
+		Size = UDim2.fromOffset(S(36), S(18)),
+		BackgroundColor3 = default,
+		Parent = head,
+	}, {
+		corner(S(5)),
+		create("UIStroke", { Color = white, Transparency = 0.75, Thickness = 1 }),
+	})
+	hoverFx(head, function()
+		return Theme.Option
+	end)
+
+	-- picker body
+	local body = create("Frame", {
+		BackgroundColor3 = Theme.Option,
+		Size = UDim2.new(1, 0, 0, S(144)),
+		Visible = false,
+		LayoutOrder = 2,
+		Parent = frame,
+	}, { corner(S(8)) })
+	shadow(body, S(6), S(2), 0.7)
+
+	-- saturation (x) / value (y) square: hue colour + white overlay + black overlay
+	local svBox = create("Frame", {
+		BackgroundColor3 = Color3.fromHSV(h, 1, 1),
+		Position = UDim2.fromOffset(S(8), S(8)),
+		Size = UDim2.new(1, -S(16), 0, S(104)),
+		Parent = body,
+	}, { corner(S(6)) })
+	create("Frame", {
+		BackgroundColor3 = white,
+		Size = UDim2.fromScale(1, 1),
+		Parent = svBox,
+	}, {
+		corner(S(6)),
+		create("UIGradient", { Transparency = NumberSequence.new(0, 1) }),
+	})
+	create("Frame", {
+		BackgroundColor3 = black,
+		Size = UDim2.fromScale(1, 1),
+		Parent = svBox,
+	}, {
+		corner(S(6)),
+		create("UIGradient", { Rotation = 90, Transparency = NumberSequence.new(1, 0) }),
+	})
+	local svCursor = create("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Size = UDim2.fromOffset(S(12), S(12)),
+		BackgroundTransparency = 1,
+		ZIndex = 3,
+		Parent = svBox,
+	}, {
+		create("UICorner", { CornerRadius = UDim.new(1, 0) }),
+		create("UIStroke", { Color = white, Thickness = 2 }),
+	})
+
+	-- hue bar
+	local hueStops = {}
+	for i = 0, 6 do
+		table.insert(hueStops, ColorSequenceKeypoint.new(i / 6, Color3.fromHSV(i / 6 >= 1 and 0 or i / 6, 1, 1)))
+	end
+	local hueBar = create("Frame", {
+		BackgroundColor3 = white,
+		Position = UDim2.new(0, S(8), 0, S(120)),
+		Size = UDim2.new(1, -S(16), 0, S(14)),
+		Parent = body,
+	}, {
+		corner(S(7)),
+		create("UIGradient", { Color = ColorSequence.new(hueStops) }),
+	})
+	local hueMark = create("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Size = UDim2.fromOffset(S(6), S(18)),
+		BackgroundColor3 = white,
+		ZIndex = 3,
+		Parent = hueBar,
+	}, {
+		corner(S(3)),
+		create("UIStroke", { Color = black, Transparency = 0.5, Thickness = 1 }),
+	})
+
+	local function render()
+		svBox.BackgroundColor3 = Color3.fromHSV(h, 1, 1)
+		svCursor.Position = UDim2.fromScale(s, 1 - v)
+		hueMark.Position = UDim2.fromScale(h, 0.5)
+		swatch.BackgroundColor3 = Color3.fromHSV(h, s, v)
+	end
+	local function commit(silent)
+		option.Value = Color3.fromHSV(h, s, v)
+		module.Flags[o.Name] = option.Value
+		render()
+		if not silent then
+			safeCall(o.Callback, option.Value)
+		end
+	end
+
+	-- mouse position in the same space as AbsolutePosition (includes the top inset)
+	local function pointer(input)
+		if input.UserInputType == Enum.UserInputType.Touch then
+			return input.Position
+		end
+		return UserInputService:GetMouseLocation()
+	end
+	local function updateSV(pos)
+		s = math.clamp((pos.X - svBox.AbsolutePosition.X) / svBox.AbsoluteSize.X, 0, 1)
+		v = 1 - math.clamp((pos.Y - svBox.AbsolutePosition.Y) / svBox.AbsoluteSize.Y, 0, 1)
+		commit()
+	end
+	local function updateHue(pos)
+		h = math.clamp((pos.X - hueBar.AbsolutePosition.X) / hueBar.AbsoluteSize.X, 0, 0.999)
+		commit()
+	end
+
+	local function isPress(input)
+		return input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch
+	end
+	local function isMove(input)
+		return input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch
+	end
+
+	local mode = nil -- "sv" | "hue" | nil
+	local function makeHit(target, which, update)
+		local hit = create("TextButton", {
+			BackgroundTransparency = 1,
+			Text = "",
+			Size = UDim2.fromScale(1, 1),
+			ZIndex = 4,
+			Parent = target,
+		})
+		hit.InputBegan:Connect(function(input)
+			if isPress(input) then
+				mode = which
+				update(pointer(input))
+			end
+		end)
+		return hit
+	end
+	makeHit(svBox, "sv", updateSV)
+	makeHit(hueBar, "hue", updateHue)
+
+	table.insert(self.Library.Connections, UserInputService.InputChanged:Connect(function(input)
+		if mode and isMove(input) then
+			if mode == "sv" then
+				updateSV(pointer(input))
+			else
+				updateHue(pointer(input))
+			end
+		end
+	end))
+	table.insert(self.Library.Connections, UserInputService.InputEnded:Connect(function(input)
+		if isPress(input) then
+			mode = nil
+		end
+	end))
+
+	head.MouseButton1Click:Connect(function()
+		body.Visible = not body.Visible
+		self.Library:_hideTip()
+	end)
+	self.Library:AddTooltip(head, o.Description)
+
+	function option:Set(color, silent)
+		h, s, v = color:ToHSV()
+		commit(silent)
+	end
+
+	render()
+	if o.Callback then
+		task.defer(safeCall, o.Callback, option.Value)
+	end
+	self.Options[o.Name] = option
+	return option
+end
+
 function Module:CreateDropdown(o)
 	local options = o.Options or {}
 	local selected = o.Default or options[1]
