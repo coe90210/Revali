@@ -1609,8 +1609,10 @@ function Module:CreateSlider(o)
 	local function paintFill()
 		lib:_paintAccent(fill, fillGrad)
 	end
+
 	lib:_bindAccent(paintFill)
 	paintFill()
+
 	local knobRest = UDim2.fromOffset(S(13), S(13))
 	local knobHeld = UDim2.fromOffset(S(18), S(18))
 	local knob = create("Frame", {
@@ -1620,7 +1622,9 @@ function Module:CreateSlider(o)
 		Size = knobRest,
 		Parent = fill,
 	}, { create("UICorner", { CornerRadius = UDim.new(1, 0) }) })
+	
 	shadow(knob, S(4), S(1), 0.6)
+	
 	-- invisible button over the whole row: drag anywhere, hover anywhere for the tooltip
 	local hit = create("TextButton", {
 		BackgroundTransparency = 1,
@@ -1668,11 +1672,13 @@ function Module:CreateSlider(o)
 			updateFromX(input.Position.X)
 		end
 	end)
+	
 	table.insert(self.Library.Connections, UserInputService.InputChanged:Connect(function(input)
 		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
 			updateFromX(input.Position.X)
 		end
 	end))
+
 	table.insert(self.Library.Connections, UserInputService.InputEnded:Connect(function(input)
 		if dragging and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
 			dragging = false
@@ -1688,7 +1694,6 @@ function Module:CreateSlider(o)
 	self.Options[o.Name] = option
 	return option
 end
-
 function Module:CreateDropdown(o)
 	local options = o.Options or {}
 	local selected = o.Default or options[1]
@@ -1701,7 +1706,7 @@ function Module:CreateDropdown(o)
 		Size = UDim2.new(1, 0, 0, 0),
 		LayoutOrder = self:_nextOrder(),
 		Parent = self.Settings,
-	}, { listLayout(S(6)) })
+	}, { listLayout(S(5)) })
 
 	local head = create("TextButton", {
 		BackgroundColor3 = Theme.Option,
@@ -1721,9 +1726,8 @@ function Module:CreateDropdown(o)
 		Size = UDim2.new(1, -S(34), 1, 0),
 		Parent = head,
 	})
-	-- ">" while closed, "v" while open
-	local dropArrow = newText({
-		Text = ">",
+	newText({
+		Text = "v",
 		Font = Theme.FontBold,
 		TextColor3 = Theme.SubText,
 		TextXAlignment = Enum.TextXAlignment.Center,
@@ -1739,17 +1743,16 @@ function Module:CreateDropdown(o)
 		Visible = false,
 		LayoutOrder = 2,
 		Parent = frame,
-	}, { corner(S(8)), padding(S(8), S(8), S(8), S(8)), listLayout(S(5)) })
+	}, { corner(S(8)), padding(S(5), S(5), S(5), S(5)), listLayout(S(4)) })
 	shadow(list, S(6), S(2), 0.7)
-
-	local function setOpen(state)
-		list.Visible = state
-		dropArrow.Text = state and "v" or ">"
-	end
 
 	local option = { Type = "Dropdown", Value = selected }
 
 	function option:Set(v, silent)
+		-- ignore values that aren't in the list (old / corrupted configs)
+		if table.find(options, v) == nil then
+			return
+		end
 		self.Value = v
 		module.Flags[o.Name] = v
 		headText.Text = o.Name .. ": " .. tostring(v)
@@ -1766,7 +1769,7 @@ function Module:CreateDropdown(o)
 			Font = Theme.Font,
 			TextSize = S(15),
 			TextColor3 = Theme.Text,
-			Size = UDim2.new(1, 0, 0, S(30)),
+			Size = UDim2.new(1, 0, 0, S(28)),
 			LayoutOrder = i,
 			Parent = list,
 		}, { corner(S(6)) })
@@ -1775,262 +1778,24 @@ function Module:CreateDropdown(o)
 		end)
 		item.MouseButton1Click:Connect(function()
 			option:Set(opt)
-			setOpen(false)
+			list.Visible = false
 		end)
 	end
 
 	head.MouseButton1Click:Connect(function()
-		setOpen(not list.Visible)
+		list.Visible = not list.Visible
 	end)
+
 	self.Library:AddTooltip(head, o.Description)
 
 	option:Set(selected, true)
-	task.defer(safeCall, o.Callback, selected)
-	self.Options[o.Name] = option
-	return option
-end
-
-function Module:CreateColorPicker(o)
-	local module = self
-	local default = o.Default or Color3.fromRGB(255, 255, 255)
-	local h, s, v = default:ToHSV()
-	local option = { Type = "Color", Value = default }
-	module.Flags[o.Name] = default
-	local white, black = Color3.new(1, 1, 1), Color3.new(0, 0, 0)
-
-	local frame = create("Frame", {
-		Name = o.Name,
-		BackgroundTransparency = 1,
-		AutomaticSize = Enum.AutomaticSize.Y,
-		Size = UDim2.new(1, 0, 0, 0),
-		LayoutOrder = self:_nextOrder(),
-		Parent = self.Settings,
-	}, { listLayout(S(5)) })
-
-	-- header row: name + colour swatch, click to open the picker
-	local head = create("TextButton", {
-		Name = o.Name,
-		BackgroundColor3 = Theme.Option,
-		AutoButtonColor = false,
-		Text = "",
-		Size = UDim2.new(1, 0, 0, S(32)),
-		LayoutOrder = 1,
-		Parent = frame,
-	}, { corner(S(8)) })
-	shadow(head, S(6), S(2), 0.7)
-	newText({
-		Text = o.Name,
-		TextColor3 = Theme.SubText,
-		Position = UDim2.fromOffset(S(10), 0),
-		Size = UDim2.new(1, -S(60), 1, 0),
-		Parent = head,
-	})
-	local swatch = create("Frame", {
-		AnchorPoint = Vector2.new(1, 0.5),
-		Position = UDim2.new(1, -S(8), 0.5, 0),
-		Size = UDim2.fromOffset(S(36), S(18)),
-		BackgroundColor3 = default,
-		Parent = head,
-	}, {
-		corner(S(5)),
-		create("UIStroke", { Color = white, Transparency = 0.75, Thickness = 1 }),
-	})
-	hoverFx(head, function()
-		return Theme.Option
+	
+	-- fire with the CURRENT value, not the creation default, so a config loaded
+	-- before this runs isn't overwritten
+	task.defer(function()
+		safeCall(o.Callback, option.Value)
 	end)
 
-	-- picker body
-	local body = create("Frame", {
-		BackgroundColor3 = Theme.Option,
-		Size = UDim2.new(1, 0, 0, S(144)),
-		Visible = false,
-		LayoutOrder = 2,
-		Parent = frame,
-	}, { corner(S(8)) })
-	shadow(body, S(6), S(2), 0.7)
-
-	-- saturation (x) / value (y) square: hue colour + white overlay + black overlay
-	local svBox = create("Frame", {
-		BackgroundColor3 = Color3.fromHSV(h, 1, 1),
-		Position = UDim2.fromOffset(S(8), S(8)),
-		Size = UDim2.new(1, -S(16), 0, S(104)),
-		Parent = body,
-	}, { corner(S(6)) })
-	create("Frame", {
-		BackgroundColor3 = white,
-		Size = UDim2.fromScale(1, 1),
-		Parent = svBox,
-	}, {
-		corner(S(6)),
-		create("UIGradient", { Transparency = NumberSequence.new(0, 1) }),
-	})
-	create("Frame", {
-		BackgroundColor3 = black,
-		Size = UDim2.fromScale(1, 1),
-		Parent = svBox,
-	}, {
-		corner(S(6)),
-		create("UIGradient", { Rotation = 90, Transparency = NumberSequence.new(1, 0) }),
-	})
-	local svCursor = create("Frame", {
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Size = UDim2.fromOffset(S(12), S(12)),
-		BackgroundTransparency = 1,
-		ZIndex = 3,
-		Parent = svBox,
-	}, {
-		create("UICorner", { CornerRadius = UDim.new(1, 0) }),
-		create("UIStroke", { Color = white, Thickness = 2 }),
-	})
-
-	-- hue bar
-	local hueStops = {}
-	for i = 0, 6 do
-		table.insert(hueStops, ColorSequenceKeypoint.new(i / 6, Color3.fromHSV(i / 6 >= 1 and 0 or i / 6, 1, 1)))
-	end
-	local hueBar = create("Frame", {
-		BackgroundColor3 = white,
-		Position = UDim2.new(0, S(8), 0, S(120)),
-		Size = UDim2.new(1, -S(16), 0, S(14)),
-		Parent = body,
-	}, {
-		corner(S(7)),
-		create("UIGradient", { Color = ColorSequence.new(hueStops) }),
-	})
-	local hueMark = create("Frame", {
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Size = UDim2.fromOffset(S(6), S(18)),
-		BackgroundColor3 = white,
-		ZIndex = 3,
-		Parent = hueBar,
-	}, {
-		corner(S(3)),
-		create("UIStroke", { Color = black, Transparency = 0.5, Thickness = 1 }),
-	})
-
-	local function render()
-		svBox.BackgroundColor3 = Color3.fromHSV(h, 1, 1)
-		svCursor.Position = UDim2.fromScale(s, 1 - v)
-		hueMark.Position = UDim2.fromScale(h, 0.5)
-		swatch.BackgroundColor3 = Color3.fromHSV(h, s, v)
-	end
-	local function commit(silent)
-		option.Value = Color3.fromHSV(h, s, v)
-		module.Flags[o.Name] = option.Value
-		render()
-		if not silent then
-			safeCall(o.Callback, option.Value)
-		end
-	end
-
-	-- mouse position in the same space as AbsolutePosition (includes the top inset)
-	local function pointer(input)
-		if input.UserInputType == Enum.UserInputType.Touch then
-			return input.Position
-		end
-		return UserInputService:GetMouseLocation()
-	end
-	local function updateSV(pos)
-		s = math.clamp((pos.X - svBox.AbsolutePosition.X) / svBox.AbsoluteSize.X, 0, 1)
-		v = 1 - math.clamp((pos.Y - svBox.AbsolutePosition.Y) / svBox.AbsoluteSize.Y, 0, 1)
-		commit()
-	end
-	local function updateHue(pos)
-		h = math.clamp((pos.X - hueBar.AbsolutePosition.X) / hueBar.AbsoluteSize.X, 0, 0.999)
-		commit()
-	end
-
-	local function isPress(input)
-		return input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch
-	end
-	local function isMove(input)
-		return input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch
-	end
-
-	local mode = nil -- "sv" | "hue" | nil
-	local function makeHit(target, which, update)
-		local hit = create("TextButton", {
-			BackgroundTransparency = 1,
-			Text = "",
-			Size = UDim2.fromScale(1, 1),
-			ZIndex = 4,
-			Parent = target,
-		})
-		hit.InputBegan:Connect(function(input)
-			if isPress(input) then
-				mode = which
-				update(pointer(input))
-			end
-		end)
-		return hit
-	end
-	makeHit(svBox, "sv", updateSV)
-	makeHit(hueBar, "hue", updateHue)
-
-	table.insert(self.Library.Connections, UserInputService.InputChanged:Connect(function(input)
-		if mode and isMove(input) then
-			if mode == "sv" then
-				updateSV(pointer(input))
-			else
-				updateHue(pointer(input))
-			end
-		end
-	end))
-	table.insert(self.Library.Connections, UserInputService.InputEnded:Connect(function(input)
-		if isPress(input) then
-			mode = nil
-		end
-	end))
-
-	-- left OR right click on the header opens / closes the picker
-	local function toggleBody()
-		body.Visible = not body.Visible
-		self.Library:_hideTip()
-	end
-	head.MouseButton1Click:Connect(toggleBody)
-
-	-- Right click: decided by the header's own hover state (MouseEnter / MouseLeave).
-	-- Roblox hit-tests that itself (z-order, clipping, scrolling). Comparing mouse
-	-- coordinates with AbsolutePosition can be off by the top bar inset (~36px, about
-	-- one row), so right clicking the rows next to a picker toggled the picker instead.
-	local hovered = false
-	head.MouseEnter:Connect(function()
-		hovered = true
-	end)
-	head.MouseLeave:Connect(function()
-		hovered = false
-	end)
-	table.insert(self.Library.Connections, UserInputService.InputBegan:Connect(function(input)
-		if input.UserInputType ~= Enum.UserInputType.MouseButton2 or not hovered or not self.Library.Visible then
-			return
-		end
-		-- hover can go stale if the row was hidden under the cursor, so the row
-		-- must really be shown (every parent visible)
-		local gui = self.Library.Gui
-		local cur = head
-		while cur and cur ~= gui do
-			if cur:IsA("GuiObject") and not cur.Visible then
-				hovered = false
-				return
-			end
-			cur = cur.Parent
-		end
-		if cur ~= gui then
-			return
-		end
-		toggleBody()
-	end))
-	self.Library:AddTooltip(head, o.Description)
-
-	function option:Set(color, silent)
-		h, s, v = color:ToHSV()
-		commit(silent)
-	end
-
-	render()
-	if o.Callback then
-		task.defer(safeCall, o.Callback, option.Value)
-	end
 	self.Options[o.Name] = option
 	return option
 end
@@ -2260,18 +2025,15 @@ end
 
 -- Applies a snapshot. Callbacks fire as if the user changed each setting.
 function Library:ApplyConfigData(data)
-	for _, cat in ipairs(self.Categories) do
+	for _, cat in self.Categories do
 		local c = data.Categories and data.Categories[cat.Name]
 		if c then
 			if type(c.X) == "number" and type(c.Y) == "number" then
 				cat.Panel.Position = UDim2.fromOffset(c.X, c.Y)
 				cat.Moved = (c.X ~= 0 or c.Y ~= 0 or c.Moved == true)
-				-- the saved spot may be off screen on this resolution
-				task.defer(function()
-					RunService.Heartbeat:Wait()
-					cat:SaveFrac()
-					cat:Clamp()
-				end)
+				RunService.Heartbeat:Wait()
+				cat:SaveFrac()
+				cat:Clamp()
 			end
 			if c.Collapsed ~= nil and c.Collapsed ~= cat.Collapsed then
 				cat:SetCollapsed(c.Collapsed)
@@ -2283,18 +2045,21 @@ function Library:ApplyConfigData(data)
 				if m.Bind ~= nil then
 					module:SetBind(m.Bind and Enum.KeyCode:FromName(m.Bind) or nil)
 				end
-				for optName, raw in pairs(m.Options or {}) do
+
+				for optName, raw in m.Options or {} do
 					local opt = module.Options[optName]
 					if opt then
 						local value = decodeValue(raw)
-						if opt.Value ~= value then
+						if value ~= nil or opt.Type == "Keybind" then
 							opt:Set(value)
 						end
 					end
 				end
+
 				if m.Expanded ~= nil and m.Expanded ~= module.Expanded then
 					module:SetExpanded(m.Expanded)
 				end
+				
 				if m.Enabled ~= nil and m.Enabled ~= module.Enabled then
 					module:Toggle(m.Enabled)
 				end
