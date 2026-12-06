@@ -1499,6 +1499,9 @@ end
 
 ---------------------------------------------------------------------
 -- Module options (every option accepts Description for a tooltip)
+-- Each Create* call returns its option; read option.Value at any time
+-- (it is set on creation, on click and when a config is loaded).
+-- Callbacks only fire when the value changes, never on creation.
 ---------------------------------------------------------------------
 function Module:_nextOrder()
 	self.Order += 1
@@ -1555,9 +1558,6 @@ function Module:CreateToggle(o)
 	end)
 	self.Library:AddTooltip(btn, o.Description)
 
-	if state then
-		task.defer(safeCall, o.Callback, state)
-	end
 	self.Options[o.Name] = option
 	return option
 end
@@ -1690,7 +1690,6 @@ function Module:CreateSlider(o)
 
 	module.Flags[o.Name] = value
 	render(false)
-	task.defer(safeCall, o.Callback, value)
 	self.Options[o.Name] = option
 	return option
 end
@@ -1900,9 +1899,6 @@ function Module:CreateColorPicker(o)
 	end
 
 	render()
-	if o.Callback then
-		task.defer(safeCall, o.Callback, option.Value)
-	end
 	self.Options[o.Name] = option
 	return option
 end
@@ -2002,12 +1998,6 @@ function Module:CreateDropdown(o)
 	self.Library:AddTooltip(head, o.Description)
 
 	option:Set(selected, true)
-	
-	-- fire with the CURRENT value, not the creation default, so a config loaded
-	-- before this runs isn't overwritten
-	task.defer(function()
-		safeCall(o.Callback, option.Value)
-	end)
 
 	self.Options[o.Name] = option
 	return option
