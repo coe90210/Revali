@@ -6,20 +6,31 @@
 	  * panels can NOT overlap each other and can NOT be dragged off screen
 	    (Library.new({ AllowOverlap = true }) or UI:SetOverlap(true) lets panels overlap; off-screen is always blocked)
 	  * right click the title to collapse / expand the panel
+	  * a hand-moved panel remembers its place as a FRACTION of the screen, so resizing the window and
+	    going back to full screen puts it back exactly where it was (clamping never overwrites that memory)
 	- Left click a module = toggle | Right click = expand/collapse settings (instant, no animation)
+	- Non-selectable modules: CreateModule({ Selectable = false }) -> no toggle, no green, no bind pill,
+	  left click just expands / collapses the settings (used by the Configs and Interface modules)
 	- Click the little bind pill on a module, then press a key (Esc/Backspace clears)
 	- Mark a module as new: CreateModule({ New = true }) or Module:SetNew(true/false) -> blue "NEW" pill left of the bind pill
 	- Settings: Toggle, Slider (animated), Dropdown, Keybind, TextBox, Button, Label
+	  Every option accepts NoSave = true to keep it out of configs.
 	- Notifications (bottom right): UI:Notify({Title, Text, Duration, Type})
 	- UI:SendAndUnload({Title, Text, Duration, Type}) = same as Notify, then hides and destroys the whole UI after it
 	- Tooltips (instant): add Description = "..." to modules, categories and any option
 	- Accent: Library.new({ AccentColor, AccentColor2, Gradient = true, Rainbow = true, RainbowSpeed = 0.15 })
 	  or at runtime: UI:SetAccent(c1, c2) / UI:SetGradient(true) / UI:SetRainbow(true)
+	- Theme: Library.new({ BackgroundColor, TextColor }) or UI:SetBackground(color) / UI:SetTextColor(color)
+	  (every panel / row / control colour is derived from the background colour and updates live)
 	- Module:CreateColorPicker({ Name, Default = Color3, Callback = function(color) end })
 	  (left OR right click the header to open / close the picker)
+	- Category:CreateInterfaceModule({ Name }) adds a ready-made Interface module: Rainbow, Rainbow Speed, Gradient,
+	  Accent Color, Gradient Color, Background Color, Text Color, Allow Overlap, Auto Scale, UI Scale, Reset Colors.
+	  Its options are saved / loaded with configs like every other option.
 	- Saving (manual, never automatic): UI:SaveConfig(name) / UI:LoadConfig(name) / UI:DeleteConfig(name) / UI:ListConfigs()
 	  Category:CreateConfigModule({ Name, Default }) adds a ready-made Save / Load / Delete panel (collapsed by default,
 	  the name box starts with Default, which is "default"). Library.new({ SaveFolder = "MyHub" })
+	  Saved: module enabled / expanded / bind, every option, category collapsed state and panel position.
 	- Size: Library.new({ Scale = 1.02 }) scales every size and text (default 1.02)
 	- Auto fit: the whole UI is placed under a UIScale that shrinks it so every category fits the screen.
 	  Library.new({ AutoScale = true, MinScale = 0.35, MaxScale = 1 })
@@ -27,6 +38,7 @@
 	- Update check: on every startup the library compares its GitHub source with a saved copy and notifies
 	  "Revali Library has updated" when it changed. It always runs (no config option, and it does not depend on
 	  StartupNotification). The first run only saves the copy. Needs executor file functions.
+	- Iteration: this file never uses pairs / ipairs, it iterates with `for k, v in table do`.
 ]]
 
 -- # Services
@@ -71,16 +83,69 @@ end
 local EPS = 0.5 -- pixel tolerance used by the overlap / clamp maths
 
 ---------------------------------------------------------------------
+-- Skins: live re-colouring of the background / text colours
+-- skin(inst, prop, key) paints inst[prop] with Theme[key] now AND every
+-- time the theme changes. SkinHooks are functions that re-paint things
+-- whose colour depends on state (hover buttons, on/off labels).
+---------------------------------------------------------------------
+local Skins = {}
+local SkinHooks = {}
+
+local function skin(inst, prop, key)
+	inst[prop] = Theme[key]
+	table.insert(Skins, { inst, prop, key })
+	return inst
+end
+
+local function refreshSkins()
+	for i = #Skins, 1, -1 do
+		local entry = Skins[i]
+		if entry[1].Parent == nil then
+			table.remove(Skins, i) -- destroyed
+		else
+			entry[1][entry[2]] = Theme[entry[3]]
+		end
+	end
+	for i = 1, #SkinHooks do
+		SkinHooks[i]()
+	end
+end
+
+local function deriveSubText()
+	Theme.SubText = Theme.Text:Lerp(Theme.Panel, 0.3)
+end
+
+-- every surface colour is the background colour pushed slightly towards white
+-- (dark backgrounds) or black (light backgrounds)
+local function deriveBackground(color)
+	local luminance = color.R * 0.299 + color.G * 0.587 + color.B * 0.114
+	local toward = luminance < 0.5 and Color3.new(1, 1, 1) or Color3.new(0, 0, 0)
+	Theme.Panel = color
+	Theme.Module = color:Lerp(toward, 0.07)
+	Theme.Option = Theme.Module
+	Theme.Settings = color:Lerp(toward, 0.026)
+	Theme.OptionHover = color:Lerp(toward, 0.12)
+	Theme.Track = color:Lerp(toward, 0.14)
+	Theme.Stroke = color:Lerp(toward, 0.12)
+	deriveSubText()
+end
+
+local function deriveText(color)
+	Theme.Text = color
+	deriveSubText()
+end
+
+---------------------------------------------------------------------
 -- Helpers
 ---------------------------------------------------------------------
 local function create(class, props, children)
 	local inst = Instance.new(class)
-	for k, v in pairs(props or {}) do
+	for k, v in props or {} do
 		if k ~= "Parent" then
 			inst[k] = v
 		end
 	end
-	for _, child in ipairs(children or {}) do
+	for _, child in children or {} do
 		child.Parent = inst
 	end
 	if props and props.Parent then
@@ -109,8 +174,8 @@ local function listLayout(gap)
 	})
 end
 
--- Adds a real UIShadow to a frame. This is the one pcall that stays: the UIShadow
--- class isn't available on every client yet, and without it the whole UI would fail.
+-- Adds a real UIShadow to a frame. No pcall: the UIShadow class exists on every
+-- client this library targets.
 local function shadow(inst, blur, offset, transparency)
 	local s = Instance.new("UIShadow")
 	s.Color = Color3.new(0, 0, 0)
@@ -134,6 +199,8 @@ local function safeCall(fn, ...)
 	end
 end
 
+-- Text label. Its colour follows the theme automatically (Text / SubText) unless
+-- Dynamic = true, which is for labels whose colour changes with a state.
 local function newText(props)
 	local base = {
 		BackgroundTransparency = 1,
@@ -143,10 +210,21 @@ local function newText(props)
 		TextXAlignment = Enum.TextXAlignment.Left,
 		Text = "",
 	}
-	for k, v in pairs(props) do
-		base[k] = v
+	local dynamic = props.Dynamic
+	for k, v in props do
+		if k ~= "Dynamic" then
+			base[k] = v
+		end
 	end
-	return create("TextLabel", base)
+	local label = create("TextLabel", base)
+	if not dynamic then
+		if base.TextColor3 == Theme.Text then
+			skin(label, "TextColor3", "Text")
+		elseif base.TextColor3 == Theme.SubText then
+			skin(label, "TextColor3", "SubText")
+		end
+	end
+	return label
 end
 
 -- Hover effect shared by every button: a slight UIScale grow (Theme.HoverScale,
@@ -215,6 +293,7 @@ local function hoverFx(btn, getRest, noScale, accent)
 		end
 		fx.Refresh()
 	end)
+	table.insert(SkinHooks, fx.Snap) -- re-paint when the background colour changes
 	return fx
 end
 
@@ -257,6 +336,12 @@ end
 function Library.new(config)
 	config = config or {}
 	Theme.Scale = config.Scale or Theme.Scale
+	if config.BackgroundColor then
+		deriveBackground(config.BackgroundColor)
+	end
+	if config.TextColor then
+		deriveText(config.TextColor)
+	end
 
 	local self = setmetatable({
 		Flags = {},
@@ -376,9 +461,13 @@ function Library.new(config)
 	self.NotifHolder = notifHolder
 
 	-- Tooltip ------------------------------------------------------------
+	local tipStroke = create("UIStroke", {
+		Thickness = 1,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+	})
+	skin(tipStroke, "Color", "Stroke")
 	local tip = create("Frame", {
 		Name = "Tooltip",
-		BackgroundColor3 = Theme.Panel,
 		AutomaticSize = Enum.AutomaticSize.XY,
 		Size = UDim2.fromOffset(0, 0),
 		Visible = false,
@@ -387,12 +476,9 @@ function Library.new(config)
 	}, {
 		corner(S(7)),
 		padding(S(9), S(9), S(6), S(6)),
-		create("UIStroke", {
-			Color = Theme.Stroke,
-			Thickness = 1,
-			ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
-		}),
+		tipStroke,
 	})
+	skin(tip, "BackgroundColor3", "Panel")
 	self.TipScale = create("UIScale", { Scale = 1, Parent = tip })
 	shadow(tip, S(12), S(4), 0.5)
 	local tipLabel = newText({
@@ -458,7 +544,7 @@ function Library.new(config)
 			self:Toggle()
 			return
 		end
-		for _, bind in ipairs(self.Binds) do
+		for _, bind in self.Binds do
 			if bind.Get() == input.KeyCode then
 				bind.Fire()
 			end
@@ -509,7 +595,7 @@ function Library:Unload()
 		return
 	end
 	self.Unloaded = true
-	for _, c in ipairs(self.Connections) do
+	for _, c in self.Connections do
 		c:Disconnect()
 	end
 	self.Connections = {}
@@ -539,7 +625,7 @@ function Library:SendAndUnload(o)
 	else
 		tween(self.Blur, { BackgroundTransparency = 1 }, 0.25)
 	end
-	for _, c in ipairs(self.Connections) do
+	for _, c in self.Connections do
 		c:Disconnect()
 	end
 	self.Connections = {}
@@ -555,6 +641,11 @@ end
 -- Screen fitting (UIScale) + drag helpers
 ---------------------------------------------------------------------
 -- Works out the scale that makes every category fit the screen and applies it.
+-- Hand-moved panels are stored as a fraction of the screen (FracX / FracY), so
+-- after the layout has settled on the new scale each of them is simply put back
+-- at (fraction * screen size), kept on screen. The fraction itself is never
+-- changed here, so shrinking the window and going back to full screen returns
+-- every panel to exactly where it was.
 function Library:_updateScale()
 	local view = self.Gui.AbsoluteSize
 	if view.X <= 0 or view.Y <= 0 then
@@ -579,9 +670,9 @@ function Library:_updateScale()
 	self.NotifScale.Scale = small
 	self.TipScale.Scale = small
 
-	-- Once the layout has settled on the new scale: recalculate every panel height,
-	-- put hand-moved panels back at their relative screen position, keep them on screen.
-	-- (Rescaling blocks the per-panel clamp while the layout is mid-change.)
+	-- Wait for the layout to settle on the new scale, recalculate every panel
+	-- height, then put hand-moved panels back (the per-panel clamp is paused
+	-- meanwhile so it can't act on half-updated sizes).
 	self.Rescaling = true
 	self.RescaleToken = (self.RescaleToken or 0) + 1
 	local token = self.RescaleToken
@@ -591,16 +682,17 @@ function Library:_updateScale()
 		if token ~= self.RescaleToken or self.Unloaded then
 			return
 		end
-		for _, cat in ipairs(self.Categories) do
+		for _, cat in self.Categories do
 			cat:Refit()
-			cat:Restore()
 		end
 		RunService.Heartbeat:Wait()
 		if token ~= self.RescaleToken or self.Unloaded then
 			return
 		end
+		for _, cat in self.Categories do
+			cat:Restore()
+		end
 		self.Rescaling = false
-		self:_clampAll()
 	end)
 end
 
@@ -613,12 +705,6 @@ end
 -- SetOverlap(true) = panels may be dragged over each other, false = they collide
 function Library:SetOverlap(state)
 	self.AllowOverlap = state and true or false
-end
-
-function Library:_clampAll()
-	for _, cat in ipairs(self.Categories) do
-		cat:Clamp()
-	end
 end
 
 -- Moves a (w x h) rectangle from (fx, fy) towards (tx, ty) and stops it against
@@ -634,7 +720,7 @@ function Library:_sweep(category, fx, fy, tx, ty, w, h)
 	-- X axis
 	local x = tx
 	if tx ~= fx then
-		for _, other in ipairs(self.Categories) do
+		for _, other in self.Categories do
 			if other ~= category then
 				local op, os = rectOf(other)
 				local oL, oR, oT, oB = op.X, op.X + os.X, op.Y, op.Y + os.Y
@@ -656,7 +742,7 @@ function Library:_sweep(category, fx, fy, tx, ty, w, h)
 	-- Y axis (uses the already resolved x)
 	local y = ty
 	if ty ~= fy then
-		for _, other in ipairs(self.Categories) do
+		for _, other in self.Categories do
 			if other ~= category then
 				local op, os = rectOf(other)
 				local oL, oR, oT, oB = op.X, op.X + os.X, op.Y, op.Y + os.Y
@@ -679,14 +765,14 @@ function Library:_sweep(category, fx, fy, tx, ty, w, h)
 end
 
 ---------------------------------------------------------------------
--- Accent colour / rainbow
+-- Accent colour / rainbow / theme
 ---------------------------------------------------------------------
 function Library:_bindAccent(fn)
 	table.insert(self.AccentCallbacks, fn)
 end
 
 function Library:_applyAccent()
-	for _, fn in ipairs(self.AccentCallbacks) do
+	for _, fn in self.AccentCallbacks do
 		fn()
 	end
 end
@@ -752,6 +838,17 @@ function Library:SetRainbow(state, speed)
 		Theme.On2 = self.BaseAccent2
 		self:_applyAccent()
 	end
+end
+
+-- Background colour of every panel; row / control / stroke colours follow from it
+function Library:SetBackground(color)
+	deriveBackground(color)
+	refreshSkins()
+end
+
+function Library:SetTextColor(color)
+	deriveText(color)
+	refreshSkins()
 end
 
 ---------------------------------------------------------------------
@@ -835,8 +932,10 @@ function Library:Notify(o)
 		Parent = shell,
 	}, { corner(S(12)) })
 
-	-- title: clearly larger than the description
+	-- these labels live for a few seconds only, so they use the colours of the
+	-- moment (Dynamic = no skin entry is kept for them)
 	newText({
+		Dynamic = true,
 		Text = o.Title or "Notification",
 		Font = Theme.FontBold,
 		TextSize = S(23),
@@ -846,6 +945,7 @@ function Library:Notify(o)
 		Parent = card,
 	})
 	newText({
+		Dynamic = true,
 		Text = o.Text or "",
 		TextSize = S(14),
 		TextColor3 = Theme.SubText,
@@ -893,6 +993,8 @@ function Library:CreateCategory(name, description)
 		Modules = {},
 		Collapsed = false,
 		Moved = false, -- true once the panel was dragged (or loaded) away from its layout slot
+		FracX = nil, -- remembered position as a fraction of the screen (only meaningful when Moved)
+		FracY = nil,
 	}, Category)
 	table.insert(self.Categories, category)
 
@@ -912,10 +1014,10 @@ function Library:CreateCategory(name, description)
 	})
 	local panel = create("Frame", {
 		Name = name,
-		BackgroundColor3 = Theme.Panel,
 		Size = UDim2.fromOffset(panelWidth, titleHeight),
 		Parent = slot,
 	}, { corner(S(18)) })
+	skin(panel, "BackgroundColor3", "Panel")
 	local panelShadow = shadow(panel, S(20), S(6), 0.55)
 
 	local titleBtn = create("TextButton", {
@@ -925,11 +1027,11 @@ function Library:CreateCategory(name, description)
 		Text = name,
 		Font = Theme.FontBold,
 		TextSize = S(26),
-		TextColor3 = Theme.Text,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		Size = UDim2.new(1, 0, 0, titleHeight),
 		Parent = panel,
 	}, { padding(S(16), S(14), 0, 0) })
+	skin(titleBtn, "TextColor3", "Text")
 	self:AddTooltip(titleBtn, description or "Drag to move. Right click to collapse / expand.")
 
 	-- Snapping -------------------------------------------------------------
@@ -941,13 +1043,13 @@ function Library:CreateCategory(name, description)
 		local snapDist, snapGap = snapDist * sc, snapGap * sc
 		local bestX, bestY = snapDist, snapDist
 		local outX, outY = x, y
-		for _, other in ipairs(self.Categories) do
+		for _, other in self.Categories do
 			if other ~= category then
 				local op, os = rectOf(other)
 				local vOverlap = y < op.Y + os.Y + snapDist and y + h > op.Y - snapDist
 				local hOverlap = x < op.X + os.X + snapDist and x + w > op.X - snapDist
 				if vOverlap then
-					for _, c in ipairs({ op.X + os.X + snapGap, op.X - w - snapGap, op.X, op.X + os.X - w }) do
+					for _, c in { op.X + os.X + snapGap, op.X - w - snapGap, op.X, op.X + os.X - w } do
 						local dist = math.abs(c - x)
 						if dist < bestX then
 							bestX, outX = dist, c
@@ -955,7 +1057,7 @@ function Library:CreateCategory(name, description)
 					end
 				end
 				if hOverlap then
-					for _, c in ipairs({ op.Y + os.Y + snapGap, op.Y - h - snapGap, op.Y, op.Y + os.Y - h }) do
+					for _, c in { op.Y + os.Y + snapGap, op.Y - h - snapGap, op.Y, op.Y + os.Y - h } do
 						local dist = math.abs(c - y)
 						if dist < bestY then
 							bestY, outY = dist, c
@@ -1028,13 +1130,11 @@ function Library:CreateCategory(name, description)
 			self.TopZ += 1
 			slot.ZIndex = self.TopZ
 			self:_hideTip()
-			if panelShadow then
-				tween(panelShadow, {
-					BlurRadius = UDim.new(0, S(36)),
-					Offset = UDim2.fromOffset(0, S(14)),
-					Transparency = 0.45,
-				}, 0.2, Enum.EasingStyle.Quint)
-			end
+			tween(panelShadow, {
+				BlurRadius = UDim.new(0, S(36)),
+				Offset = UDim2.fromOffset(0, S(14)),
+				Transparency = 0.45,
+			}, 0.2, Enum.EasingStyle.Quint)
 		end
 	end)
 	table.insert(self.Connections, UserInputService.InputChanged:Connect(function(input)
@@ -1051,44 +1151,17 @@ function Library:CreateCategory(name, description)
 		if dragging and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
 			dragging = false
 			self.Dragging = false
-			if panelShadow then
-				tween(panelShadow, {
-					BlurRadius = UDim.new(0, S(20)),
-					Offset = UDim2.fromOffset(0, S(6)),
-					Transparency = 0.55,
-				}, 0.25, Enum.EasingStyle.Quint)
-			end
+			tween(panelShadow, {
+				BlurRadius = UDim.new(0, S(20)),
+				Offset = UDim2.fromOffset(0, S(6)),
+				Transparency = 0.55,
+			}, 0.25, Enum.EasingStyle.Quint)
 		end
 	end))
 
-	-- Pushes the panel back on screen (after a resize, collapse, expand, rescale...)
-	-- Only panels that were moved by hand are touched; the others belong to the layout.
-	function category:Clamp()
-		if not self.Moved or active or self.Library.Rescaling then
-			return
-		end
-		local px, py, sw, sh = self:GetRect()
-		local size, pos = Vector2.new(sw, sh), Vector2.new(px, py)
-		if size.X <= 0 or size.Y <= 0 then
-			return
-		end
-		local maxX, maxY = bounds(size)
-		local x = math.clamp(pos.X, 0, maxX)
-		local y = math.clamp(pos.Y, 0, maxY)
-		local dx, dy = x - pos.X, y - pos.Y
-		if math.abs(dx) > EPS or math.abs(dy) > EPS then
-			local sc = self.Library.UIScale.Scale
-			local p = panel.Position
-			panel.Position = UDim2.new(p.X.Scale, p.X.Offset + dx / sc, p.Y.Scale, p.Y.Offset + dy / sc)
-			local view = self.Library.Gui.AbsoluteSize
-			if view.X > 0 and view.Y > 0 then
-				self.FracX, self.FracY = x / view.X, y / view.Y
-			end
-		end
-	end
-
-	-- Remembers where a hand-moved panel sits as a fraction of the screen, so it
-	-- can be put back at the same relative spot when the window / scale changes.
+	-- Remembers where the panel sits as a fraction of the screen. Only called
+	-- when the user finished dragging; it is the position the panel returns to
+	-- after the window / scale changed.
 	function category:SaveFrac()
 		local view = self.Library.Gui.AbsoluteSize
 		if view.X <= 0 or view.Y <= 0 then
@@ -1098,19 +1171,32 @@ function Library:CreateCategory(name, description)
 		self.FracX, self.FracY = pos.X / view.X, pos.Y / view.Y
 	end
 
-	-- Moves a hand-moved panel back to its remembered screen fraction.
+	-- Puts a hand-moved panel at its remembered fractional position, kept on
+	-- screen. The remembered fraction is never modified here, so a panel that had
+	-- to be pushed in by a small window goes straight back when the window grows.
+	-- Panels that were never moved belong to the layout and are left alone.
 	function category:Restore()
 		if not self.Moved or active or not self.FracX then
 			return
 		end
 		local view = self.Library.Gui.AbsoluteSize
+		local _, _, w, h = self:GetRect()
+		local maxX, maxY = math.max(0, view.X - w), math.max(0, view.Y - h)
+		local tx = math.clamp(self.FracX * view.X, 0, maxX)
+		local ty = math.clamp(self.FracY * view.Y, 0, maxY)
 		local sc = self.Library.UIScale.Scale
-		local pos = panel.AbsolutePosition
-		local p = panel.Position
+		local pos, p = panel.AbsolutePosition, panel.Position
 		panel.Position = UDim2.new(
-			p.X.Scale, p.X.Offset + (self.FracX * view.X - pos.X) / sc,
-			p.Y.Scale, p.Y.Offset + (self.FracY * view.Y - pos.Y) / sc
+			p.X.Scale, p.X.Offset + (tx - pos.X) / sc,
+			p.Y.Scale, p.Y.Offset + (ty - pos.Y) / sc
 		)
+	end
+
+	-- panel grew / shrank (collapse, expand, settings opened): keep it on screen
+	function category:Clamp()
+		if not self.Library.Rescaling then
+			self:Restore()
+		end
 	end
 	panel:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
 		category:Clamp()
@@ -1138,7 +1224,7 @@ function Library:CreateCategory(name, description)
 	local function contentHeight()
 		local sc = self.UIScale.Scale
 		local total = 0
-		for _, m in ipairs(category.Modules) do
+		for _, m in category.Modules do
 			total += m.Container.AbsoluteSize.Y / sc
 		end
 		if #category.Modules > 1 then
@@ -1203,13 +1289,13 @@ local function addBindRow(module, name, get, set, description)
 	module.Order += 1
 	local btn = create("TextButton", {
 		Name = name .. "Bind",
-		BackgroundColor3 = Theme.Option,
 		AutoButtonColor = false,
 		Text = "",
 		Size = UDim2.new(1, 0, 0, S(32)),
 		LayoutOrder = module.Order,
 		Parent = module.Settings,
 	}, { corner(S(8)) })
+	btn.BackgroundColor3 = Theme.Option
 	shadow(btn, S(6), S(2), 0.7)
 	hoverFx(btn, function()
 		return Theme.Option
@@ -1224,7 +1310,6 @@ local function addBindRow(module, name, get, set, description)
 	})
 	local keyLabel = newText({
 		Font = Theme.FontBold,
-		TextColor3 = Theme.Text,
 		TextXAlignment = Enum.TextXAlignment.Right,
 		Position = UDim2.new(0.5, 0, 0, 0),
 		Size = UDim2.new(0.5, -S(10), 1, 0),
@@ -1255,18 +1340,22 @@ end
 
 ---------------------------------------------------------------------
 -- Module (the green toggle row + its expandable settings)
+-- opts: Name, Description, Bind, Callback, Default, Expanded, New,
+--       Selectable (false = no toggle / bind, left click expands the settings)
 ---------------------------------------------------------------------
 function Category:CreateModule(opts)
 	opts = opts or {}
 	local lib = self.Library
+	local selectable = opts.Selectable ~= false
 	local module = setmetatable({
 		Name = opts.Name or "Module",
 		Library = lib,
 		Category = self,
+		Selectable = selectable,
 		Enabled = false,
 		Expanded = false,
 		IsNew = false,
-		Bind = opts.Bind,
+		Bind = selectable and opts.Bind or nil,
 		Callback = opts.Callback,
 		Order = 0,
 		Options = {},
@@ -1314,15 +1403,21 @@ function Category:CreateModule(opts)
 		fx.Snap()
 	end)
 
+	-- grey while off, white while on; a non-selectable module is always white
 	local nameLabel = newText({
+		Dynamic = true,
 		Text = module.Name,
 		TextSize = S(18),
-		TextColor3 = Theme.SubText,
 		TextTruncate = Enum.TextTruncate.AtEnd,
 		Position = UDim2.fromOffset(S(10), 0),
 		Size = UDim2.new(1, -S(100), 1, 0),
 		Parent = button,
 	})
+	local function paintName()
+		nameLabel.TextColor3 = (selectable and not module.Enabled) and Theme.SubText or Theme.Text
+	end
+	paintName()
+	table.insert(SkinHooks, paintName)
 
 	local arrow = newText({
 		Text = ">",
@@ -1366,7 +1461,7 @@ function Category:CreateModule(opts)
 		Text = "NEW",
 		Font = Theme.FontBold,
 		TextSize = S(12),
-		TextColor3 = Theme.Text,
+		TextColor3 = Color3.new(1, 1, 1),
 		Visible = false,
 		LayoutOrder = 1,
 		ZIndex = 2,
@@ -1377,7 +1472,7 @@ function Category:CreateModule(opts)
 	})
 	shadow(newPill, S(4), S(1), 0.75)
 
-	-- Bind pill: fully rounded, click to change the bind
+	-- Bind pill: fully rounded, click to change the bind (hidden on non-selectable modules)
 	local bindPill = create("TextButton", {
 		Name = "BindPill",
 		Size = UDim2.fromOffset(0, S(20)),
@@ -1388,7 +1483,8 @@ function Category:CreateModule(opts)
 		Text = "None",
 		Font = Theme.FontBold,
 		TextSize = S(12),
-		TextColor3 = Theme.Text,
+		TextColor3 = Color3.new(1, 1, 1),
+		Visible = selectable,
 		LayoutOrder = 2,
 		ZIndex = 2,
 		Parent = pillHolder,
@@ -1405,13 +1501,13 @@ function Category:CreateModule(opts)
 	-- Settings: hidden until the module is expanded (instant, no animation)
 	local settings = create("Frame", {
 		Name = "Settings",
-		BackgroundColor3 = Theme.Settings,
 		AutomaticSize = Enum.AutomaticSize.Y,
 		Size = UDim2.new(1, 0, 0, 0),
 		Visible = false,
 		LayoutOrder = 2,
 		Parent = container,
 	}, { corner(S(10)), padding(S(7), S(7), S(7), S(7)), listLayout(S(6)) })
+	skin(settings, "BackgroundColor3", "Settings")
 	shadow(settings, S(8), S(3), 0.65)
 
 	module.Container = container
@@ -1423,13 +1519,16 @@ function Category:CreateModule(opts)
 	end
 
 	function module:Toggle(state)
+		if not self.Selectable then
+			return
+		end
 		if state == nil then
 			state = not self.Enabled
 		end
 		self.Enabled = state
 		self.Flags.Enabled = state
 		fx.Refresh()
-		nameLabel.TextColor3 = state and Theme.Text or Theme.SubText
+		paintName()
 		safeCall(self.Callback, state)
 	end
 
@@ -1441,6 +1540,9 @@ function Category:CreateModule(opts)
 	end
 
 	function module:SetBind(key)
+		if not self.Selectable then
+			return
+		end
 		self.Bind = key
 		self.Flags.Bind = key
 		refreshBind()
@@ -1455,40 +1557,46 @@ function Category:CreateModule(opts)
 	end
 
 	button.MouseButton1Click:Connect(function()
-		module:Toggle()
+		if selectable then
+			module:Toggle()
+		else
+			module:SetExpanded(not module.Expanded)
+		end
 	end)
 	button.MouseButton2Click:Connect(function()
 		module:SetExpanded(not module.Expanded)
 	end)
 
-	bindPill.MouseButton1Click:Connect(function()
-		bindPill.Text = "..."
-		lib.Listening = function(key)
-			if key == Enum.KeyCode.Escape or key == Enum.KeyCode.Backspace then
-				module:SetBind(nil)
-			else
-				module:SetBind(key)
-			end
-		end
-	end)
-
 	lib:AddTooltip(button, opts.Description)
-	lib:AddTooltip(bindPill, "Click, then press a key to bind this module. Esc / Backspace clears it.")
 	lib:AddTooltip(newPill, "This feature is new.")
 
-	table.insert(lib.Binds, {
-		Get = function()
-			return module.Bind
-		end,
-		Fire = function()
-			module:Toggle()
-		end,
-	})
+	if selectable then
+		bindPill.MouseButton1Click:Connect(function()
+			bindPill.Text = "..."
+			lib.Listening = function(key)
+				if key == Enum.KeyCode.Escape or key == Enum.KeyCode.Backspace then
+					module:SetBind(nil)
+				else
+					module:SetBind(key)
+				end
+			end
+		end)
+		lib:AddTooltip(bindPill, "Click, then press a key to bind this module. Esc / Backspace clears it.")
+
+		table.insert(lib.Binds, {
+			Get = function()
+				return module.Bind
+			end,
+			Fire = function()
+				module:Toggle()
+			end,
+		})
+	end
 
 	refreshBind()
 	module:SetNew(opts.New == true)
 	module:SetExpanded(opts.Expanded == true) -- closed by default
-	if opts.Default then
+	if selectable and opts.Default then
 		task.defer(function()
 			module:Toggle(true)
 		end)
@@ -1498,7 +1606,8 @@ function Category:CreateModule(opts)
 end
 
 ---------------------------------------------------------------------
--- Module options (every option accepts Description for a tooltip)
+-- Module options (every option accepts Description for a tooltip and
+-- NoSave = true to stay out of configs)
 -- Each Create* call returns its option; read option.Value at any time
 -- (it is set on creation, on click and when a config is loaded).
 -- Callbacks only fire when the value changes, never on creation.
@@ -1510,7 +1619,7 @@ end
 
 function Module:CreateToggle(o)
 	local state = o.Default or false
-	local option = { Type = "Toggle", Value = state }
+	local option = { Type = "Toggle", Value = state, NoSave = o.NoSave }
 	local btn = create("TextButton", {
 		Name = o.Name,
 		BackgroundColor3 = state and Theme.On or Theme.Option,
@@ -1521,12 +1630,18 @@ function Module:CreateToggle(o)
 		Parent = self.Settings,
 	}, { corner(S(8)) })
 	local label = newText({
+		Dynamic = true,
 		Text = o.Name,
-		TextColor3 = state and Theme.Text or Theme.SubText,
 		Position = UDim2.fromOffset(S(10), 0),
 		Size = UDim2.new(1, -S(20), 1, 0),
 		Parent = btn,
 	})
+	local function paintLabel()
+		label.TextColor3 = option.Value and Theme.Text or Theme.SubText
+	end
+	paintLabel()
+	table.insert(SkinHooks, paintLabel)
+
 	shadow(btn, S(6), S(2), 0.7)
 	local fx = hoverFx(btn, function()
 		return option.Value and Theme.On or Theme.Option
@@ -1547,7 +1662,7 @@ function Module:CreateToggle(o)
 		self.Value = v
 		module.Flags[o.Name] = v
 		fx.Refresh()
-		label.TextColor3 = v and Theme.Text or Theme.SubText
+		paintLabel()
 		if not silent then
 			safeCall(o.Callback, v)
 		end
@@ -1593,11 +1708,11 @@ function Module:CreateSlider(o)
 		Parent = frame,
 	})
 	local track = create("Frame", {
-		BackgroundColor3 = Theme.Track,
 		Position = UDim2.fromOffset(S(4), S(33)),
 		Size = UDim2.new(1, -S(8), 0, S(8)),
 		Parent = frame,
 	}, { corner(S(4)) })
+	skin(track, "BackgroundColor3", "Track")
 	shadow(track, S(4), S(1), 0.8)
 	local fill = create("Frame", {
 		BackgroundColor3 = Theme.On,
@@ -1616,15 +1731,15 @@ function Module:CreateSlider(o)
 	local knobRest = UDim2.fromOffset(S(13), S(13))
 	local knobHeld = UDim2.fromOffset(S(18), S(18))
 	local knob = create("Frame", {
-		BackgroundColor3 = Theme.Text,
+		BackgroundColor3 = Color3.new(1, 1, 1),
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(1, 0.5),
 		Size = knobRest,
 		Parent = fill,
 	}, { create("UICorner", { CornerRadius = UDim.new(1, 0) }) })
-	
+
 	shadow(knob, S(4), S(1), 0.6)
-	
+
 	-- invisible button over the whole row: drag anywhere, hover anywhere for the tooltip
 	local hit = create("TextButton", {
 		BackgroundTransparency = 1,
@@ -1634,7 +1749,7 @@ function Module:CreateSlider(o)
 		Parent = frame,
 	})
 
-	local option = { Type = "Slider", Value = value }
+	local option = { Type = "Slider", Value = value, NoSave = o.NoSave }
 
 	-- the fill glides to the new value (instant on creation)
 	local function render(animate)
@@ -1672,7 +1787,7 @@ function Module:CreateSlider(o)
 			updateFromX(input.Position.X)
 		end
 	end)
-	
+
 	table.insert(self.Library.Connections, UserInputService.InputChanged:Connect(function(input)
 		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
 			updateFromX(input.Position.X)
@@ -1699,7 +1814,7 @@ function Module:CreateColorPicker(o)
 	local module = self
 	local default = o.Default or Color3.fromRGB(255, 255, 255)
 	local h, s, v = default:ToHSV()
-	local option = { Type = "Color", Value = default }
+	local option = { Type = "Color", Value = default, NoSave = o.NoSave }
 	module.Flags[o.Name] = default
 	local white, black = Color3.new(1, 1, 1), Color3.new(0, 0, 0)
 
@@ -1746,12 +1861,12 @@ function Module:CreateColorPicker(o)
 
 	-- picker body
 	local body = create("Frame", {
-		BackgroundColor3 = Theme.Option,
 		Size = UDim2.new(1, 0, 0, S(144)),
 		Visible = false,
 		LayoutOrder = 2,
 		Parent = frame,
 	}, { corner(S(8)) })
+	skin(body, "BackgroundColor3", "Option")
 	shadow(body, S(6), S(2), 0.7)
 
 	-- saturation (x) / value (y) square: hue colour + white overlay + black overlay
@@ -1887,10 +2002,13 @@ function Module:CreateColorPicker(o)
 		end
 	end))
 
-	head.MouseButton1Click:Connect(function()
+	-- left OR right click opens / closes the picker
+	local function togglePicker()
 		body.Visible = not body.Visible
 		self.Library:_hideTip()
-	end)
+	end
+	head.MouseButton1Click:Connect(togglePicker)
+	head.MouseButton2Click:Connect(togglePicker)
 	self.Library:AddTooltip(head, o.Description)
 
 	function option:Set(color, silent)
@@ -1946,16 +2064,16 @@ function Module:CreateDropdown(o)
 	})
 
 	local list = create("Frame", {
-		BackgroundColor3 = Theme.Option,
 		AutomaticSize = Enum.AutomaticSize.Y,
 		Size = UDim2.new(1, 0, 0, 0),
 		Visible = false,
 		LayoutOrder = 2,
 		Parent = frame,
 	}, { corner(S(8)), padding(S(5), S(5), S(5), S(5)), listLayout(S(4)) })
+	skin(list, "BackgroundColor3", "Option")
 	shadow(list, S(6), S(2), 0.7)
 
-	local option = { Type = "Dropdown", Value = selected }
+	local option = { Type = "Dropdown", Value = selected, NoSave = o.NoSave }
 
 	function option:Set(v, silent)
 		-- ignore values that aren't in the list (old / corrupted configs)
@@ -1970,18 +2088,18 @@ function Module:CreateDropdown(o)
 		end
 	end
 
-	for i, opt in ipairs(options) do
+	for i, opt in options do
 		local item = create("TextButton", {
 			BackgroundColor3 = Theme.OptionHover,
 			AutoButtonColor = false,
 			Text = tostring(opt),
 			Font = Theme.Font,
 			TextSize = S(15),
-			TextColor3 = Theme.Text,
 			Size = UDim2.new(1, 0, 0, S(28)),
 			LayoutOrder = i,
 			Parent = list,
 		}, { corner(S(6)) })
+		skin(item, "TextColor3", "Text")
 		hoverFx(item, function()
 			return Theme.OptionHover
 		end)
@@ -2005,7 +2123,7 @@ end
 
 function Module:CreateKeybind(o)
 	local module = self
-	local option = { Type = "Keybind", Value = o.Default }
+	local option = { Type = "Keybind", Value = o.Default, NoSave = o.NoSave }
 	module.Flags[o.Name] = o.Default
 
 	local function get()
@@ -2051,11 +2169,9 @@ function Module:CreateTextBox(o)
 		Parent = frame,
 	})
 	local box = create("TextBox", {
-		BackgroundColor3 = Theme.Option,
 		Text = o.Default or "",
 		PlaceholderText = o.Placeholder or "",
 		PlaceholderColor3 = Theme.SubText,
-		TextColor3 = Theme.Text,
 		Font = Theme.Font,
 		TextSize = S(15),
 		ClearTextOnFocus = false,
@@ -2064,19 +2180,24 @@ function Module:CreateTextBox(o)
 		Size = UDim2.new(1, 0, 0, S(28)),
 		Parent = frame,
 	}, { corner(S(6)), padding(S(8), S(8), 0, 0) })
+	skin(box, "BackgroundColor3", "Option")
+	skin(box, "TextColor3", "Text")
+	skin(box, "PlaceholderColor3", "SubText")
 	shadow(box, S(5), S(2), 0.75)
 
-	local option = { Type = "TextBox", Value = box.Text }
+	-- the value follows the text live (not only when focus is lost), so saving
+	-- always sees what is currently typed
+	local option = { Type = "TextBox", Value = box.Text, NoSave = o.NoSave }
 	module.Flags[o.Name] = box.Text
-	box.FocusLost:Connect(function(enter)
+	box:GetPropertyChangedSignal("Text"):Connect(function()
 		option.Value = box.Text
 		module.Flags[o.Name] = box.Text
+	end)
+	box.FocusLost:Connect(function(enter)
 		safeCall(o.Callback, box.Text, enter)
 	end)
 	function option:Set(text)
 		box.Text = text
-		self.Value = text
-		module.Flags[o.Name] = text
 	end
 
 	self.Library:AddTooltip(box, o.Description)
@@ -2092,11 +2213,11 @@ function Module:CreateButton(o)
 		Text = o.Name,
 		Font = Theme.Font,
 		TextSize = S(16),
-		TextColor3 = Theme.Text,
 		Size = UDim2.new(1, 0, 0, S(32)),
 		LayoutOrder = self:_nextOrder(),
 		Parent = self.Settings,
 	}, { corner(S(8)) })
+	skin(btn, "TextColor3", "Text")
 	shadow(btn, S(6), S(2), 0.7)
 	hoverFx(btn, function()
 		return Theme.Option
@@ -2200,24 +2321,28 @@ end
 
 -- Snapshot of the whole UI as a plain table
 function Library:GetConfigData()
-	local data = { Version = 1, Categories = {}, Modules = {} }
-	for _, cat in ipairs(self.Categories) do
+	local data = { Version = 2, Categories = {}, Modules = {} }
+	for _, cat in self.Categories do
 		data.Categories[cat.Name] = {
 			Collapsed = cat.Collapsed,
 			Moved = cat.Moved,
-			X = cat.Panel.Position.X.Offset,
-			Y = cat.Panel.Position.Y.Offset,
+			FracX = cat.Moved and cat.FracX or nil,
+			FracY = cat.Moved and cat.FracY or nil,
 		}
-		for _, module in ipairs(cat.Modules) do
+		for _, module in cat.Modules do
 			if not module.NoSave then
 				local entry = {
-					Enabled = module.Enabled,
 					Expanded = module.Expanded,
-					Bind = module.Bind and module.Bind.Name or false,
 					Options = {},
 				}
-				for optName, opt in pairs(module.Options) do
-					entry.Options[optName] = encodeValue(opt)
+				if module.Selectable then
+					entry.Enabled = module.Enabled
+					entry.Bind = module.Bind and module.Bind.Name or false
+				end
+				for optName, opt in module.Options do
+					if not opt.NoSave then
+						entry.Options[optName] = encodeValue(opt)
+					end
 				end
 				data.Modules[cat.Name .. "/" .. module.Name] = entry
 			end
@@ -2227,31 +2352,36 @@ function Library:GetConfigData()
 end
 
 -- Applies a snapshot. Callbacks fire as if the user changed each setting.
+-- Panel positions are restored from the saved screen fraction, so a config made
+-- on one window size lands in the same relative place on another.
 function Library:ApplyConfigData(data)
 	for _, cat in self.Categories do
 		local c = data.Categories and data.Categories[cat.Name]
 		if c then
-			if type(c.X) == "number" and type(c.Y) == "number" then
-				cat.Panel.Position = UDim2.fromOffset(c.X, c.Y)
-				cat.Moved = (c.X ~= 0 or c.Y ~= 0 or c.Moved == true)
-				RunService.Heartbeat:Wait()
-				cat:SaveFrac()
-				cat:Clamp()
-			end
 			if c.Collapsed ~= nil and c.Collapsed ~= cat.Collapsed then
 				cat:SetCollapsed(c.Collapsed)
 			end
+			if c.Moved and type(c.FracX) == "number" and type(c.FracY) == "number" then
+				cat.Moved = true
+				cat.FracX, cat.FracY = c.FracX, c.FracY
+				cat:Restore()
+			elseif c.Moved == false then
+				-- back to the layout slot
+				cat.Moved = false
+				cat.FracX, cat.FracY = nil, nil
+				cat.Panel.Position = UDim2.new()
+			end
 		end
-		for _, module in ipairs(cat.Modules) do
+		for _, module in cat.Modules do
 			local m = data.Modules and data.Modules[cat.Name .. "/" .. module.Name]
 			if m and not module.NoSave then
-				if m.Bind ~= nil then
+				if module.Selectable and m.Bind ~= nil then
 					module:SetBind(m.Bind and Enum.KeyCode:FromName(m.Bind) or nil)
 				end
 
 				for optName, raw in m.Options or {} do
 					local opt = module.Options[optName]
-					if opt then
+					if opt and not opt.NoSave then
 						local value = decodeValue(raw)
 						if value ~= nil or opt.Type == "Keybind" then
 							opt:Set(value)
@@ -2262,8 +2392,8 @@ function Library:ApplyConfigData(data)
 				if m.Expanded ~= nil and m.Expanded ~= module.Expanded then
 					module:SetExpanded(m.Expanded)
 				end
-				
-				if m.Enabled ~= nil and m.Enabled ~= module.Enabled then
+
+				if module.Selectable and m.Enabled ~= nil and m.Enabled ~= module.Enabled then
 					module:Toggle(m.Enabled)
 				end
 			end
@@ -2275,7 +2405,7 @@ function Library:ListConfigs()
 	local names = {}
 	if hasFS() and typeof(listfiles) == "function" then
 		self:_ensureFolders()
-		for _, path in ipairs(listfiles(self:_configDir())) do
+		for _, path in listfiles(self:_configDir()) do
 			local n = tostring(path):match("([^/\\]+)%.json$")
 			if n then
 				table.insert(names, n)
@@ -2291,7 +2421,8 @@ function Library:_result(ok, title, text)
 	return ok, text
 end
 
--- Save / Load keep their pcall: file IO and JSON decoding can really fail
+-- The only pcalls left in the saving code wrap things that can really fail from
+-- the outside: writing the file, and decoding a file that may be corrupted.
 function Library:SaveConfig(name)
 	if not hasFS() then
 		return self:_result(false, "Save failed", "Your executor has no file functions.")
@@ -2300,10 +2431,9 @@ function Library:SaveConfig(name)
 	if not name then
 		return self:_result(false, "Save failed", "Enter a config name first.")
 	end
-	local ok, err = pcall(function()
-		self:_ensureFolders()
-		writefile(self:_configDir() .. "/" .. name .. ".json", HttpService:JSONEncode(self:GetConfigData()))
-	end)
+	self:_ensureFolders()
+	local json = HttpService:JSONEncode(self:GetConfigData())
+	local ok, err = pcall(writefile, self:_configDir() .. "/" .. name .. ".json", json)
 	if not ok then
 		return self:_result(false, "Save failed", tostring(err))
 	end
@@ -2319,15 +2449,14 @@ function Library:LoadConfig(name)
 		return self:_result(false, "Load failed", "Enter a config name first.")
 	end
 	local path = self:_configDir() .. "/" .. name .. ".json"
-	local ok, err = pcall(function()
-		if not isfile(path) then
-			error('No config named "' .. name .. '".', 0)
-		end
-		self:ApplyConfigData(HttpService:JSONDecode(readfile(path)))
-	end)
-	if not ok then
-		return self:_result(false, "Load failed", tostring(err))
+	if not isfile(path) then
+		return self:_result(false, "Load failed", 'No config named "' .. name .. '".')
 	end
+	local ok, data = pcall(HttpService.JSONDecode, HttpService, readfile(path))
+	if not ok or type(data) ~= "table" then
+		return self:_result(false, "Load failed", "That config file is corrupted.")
+	end
+	self:ApplyConfigData(data)
 	return self:_result(true, "Config loaded", 'Loaded "' .. name .. '".')
 end
 
@@ -2348,14 +2477,16 @@ function Library:DeleteConfig(name)
 end
 
 -- Ready-made module with a name box and Save / Load / Delete / Refresh buttons.
--- Collapsed by default. The name box starts with opts.Default ("default" if not given).
--- Usage: SomeCategory:CreateConfigModule() 
+-- Not selectable (it is a settings panel, not a feature), collapsed by default.
+-- The name box starts with opts.Default ("default" if not given).
+-- Usage: SomeCategory:CreateConfigModule()
 function Category:CreateConfigModule(opts)
 	opts = opts or {}
 	local lib = self.Library
 	local module = self:CreateModule({
 		Name = opts.Name or "Configs",
 		Description = "Save and load your settings. Nothing is saved automatically.",
+		Selectable = false,
 	})
 	module.NoSave = true -- the config panel itself is never part of a config
 
@@ -2400,6 +2531,133 @@ function Category:CreateConfigModule(opts)
 		Callback = refresh,
 	})
 	refresh()
+	return module
+end
+
+---------------------------------------------------------------------
+-- Interface module (ready made, like the config module)
+-- Usage: SomeCategory:CreateInterfaceModule()
+-- Its options are normal options, so they are saved / loaded with configs.
+---------------------------------------------------------------------
+function Category:CreateInterfaceModule(opts)
+	opts = opts or {}
+	local lib = self.Library
+	local module = self:CreateModule({
+		Name = opts.Name or "Interface",
+		Description = "Colours, rainbow, gradient and scaling of this UI.",
+		Selectable = false,
+	})
+
+	-- the values the UI started with (for "Reset Colors")
+	local defAccent, defAccent2 = lib.BaseAccent, lib.BaseAccent2
+	local defBackground, defText = Theme.Panel, Theme.Text
+
+	module:CreateToggle({
+		Name = "Rainbow",
+		Default = lib.Rainbow,
+		Description = "Cycles the accent colour through the rainbow.",
+		Callback = function(v)
+			lib:SetRainbow(v)
+		end,
+	})
+	module:CreateSlider({
+		Name = "Rainbow Speed",
+		Min = 1,
+		Max = 100,
+		Default = math.floor(lib.RainbowSpeed * 100 + 0.5),
+		Suffix = "%",
+		Description = "How fast the rainbow cycles.",
+		Callback = function(v)
+			lib.RainbowSpeed = v / 100
+		end,
+	})
+	module:CreateToggle({
+		Name = "Gradient",
+		Default = lib.Gradient,
+		Description = "Blends the accent colour into a second colour.",
+		Callback = function(v)
+			lib:SetGradient(v)
+		end,
+	})
+	local accentPicker = module:CreateColorPicker({
+		Name = "Accent Color",
+		Default = lib.BaseAccent,
+		Description = "Main accent colour (modules, toggles, sliders).",
+		Callback = function(c)
+			lib:SetAccent(c)
+		end,
+	})
+	local accent2Picker = module:CreateColorPicker({
+		Name = "Gradient Color",
+		Default = lib.BaseAccent2,
+		Description = "Second colour used when Gradient is on.",
+		Callback = function(c)
+			lib:SetAccent(nil, c)
+		end,
+	})
+	local backgroundPicker = module:CreateColorPicker({
+		Name = "Background Color",
+		Default = Theme.Panel,
+		Description = "Background of every panel. Rows and controls follow it.",
+		Callback = function(c)
+			lib:SetBackground(c)
+		end,
+	})
+	local textPicker = module:CreateColorPicker({
+		Name = "Text Color",
+		Default = Theme.Text,
+		Description = "Colour of the text. Dimmed text is derived from it.",
+		Callback = function(c)
+			lib:SetTextColor(c)
+		end,
+	})
+	module:CreateToggle({
+		Name = "Allow Overlap",
+		Default = lib.AllowOverlap,
+		Description = "Lets category panels be dragged over each other.",
+		Callback = function(v)
+			lib:SetOverlap(v)
+		end,
+	})
+
+	local scaleSlider
+	local autoScale = module:CreateToggle({
+		Name = "Auto Scale",
+		Default = lib.ManualScale == nil,
+		Description = "Shrinks the UI so every category fits the screen.",
+		Callback = function(v)
+			if v then
+				lib:SetScale(nil)
+			else
+				lib:SetScale(scaleSlider.Value / 100)
+			end
+		end,
+	})
+	scaleSlider = module:CreateSlider({
+		Name = "UI Scale",
+		Min = 35,
+		Max = 100,
+		Default = math.clamp(math.floor((lib.ManualScale or lib.CurrentScale) * 100 + 0.5), 35, 100),
+		Suffix = "%",
+		Description = "Fixed UI size (only used while Auto Scale is off).",
+		Callback = function(v)
+			if not autoScale.Value then
+				lib:SetScale(v / 100)
+			end
+		end,
+	})
+
+	module:CreateButton({
+		Name = "Reset Colors",
+		Description = "Puts the accent, gradient, background and text colours back.",
+		Callback = function()
+			accentPicker:Set(defAccent)
+			accent2Picker:Set(defAccent2)
+			backgroundPicker:Set(defBackground)
+			textPicker:Set(defText)
+		end,
+	})
+
 	return module
 end
 
