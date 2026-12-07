@@ -2387,7 +2387,26 @@ function Library:_checkUpdate()
 	local path = self.Folder .. "/library_cache.lua"
 	self:_ensureFolders()
 	if isfile(path) and readfile(path) ~= source then
-		self:Notify({ Title = "Revali Library", Text = "Revali Library has updated", Duration = 5 })
+		local text = "Revali Library has updated"
+
+		-- latest commit that touched the Library file (one extra request, only when it changed)
+		local okReq, body = pcall(game.HttpGet, game, "https://api.github.com/repos/coe90210/Revali/commits?path=Library&per_page=1")
+		local okJson, list = false, nil
+		if okReq then
+			okJson, list = pcall(HttpService.JSONDecode, HttpService, body)
+		end
+		local commit = okJson and type(list) == "table" and list[1]
+		local when = commit and DateTime.fromIsoDate(commit.commit.committer.date)
+
+		if when then
+			local ago = os.time() - when.UnixTimestamp
+			local rel = ago < 3600 and ("%dm ago"):format(math.max(1, ago // 60))
+				or ago < 86400 and ("%dh ago"):format(ago // 3600)
+				or ("%dd ago"):format(ago // 86400)
+			text = ("%s | %s (%s)"):format(commit.sha:sub(1, 7), when:FormatLocalTime("LLL", "en-us"), rel)
+		end
+
+		self:Notify({ Title = "Revali Library Updated!", Text = text, Duration = 6 })
 	end
 	writefile(path, source)
 end
