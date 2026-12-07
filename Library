@@ -236,6 +236,7 @@ end
 -- accent colour / gradient while isOn() is true.
 local function hoverFx(btn, getRest, noScale, accent)
 	local fx = { Hover = false }
+	local colorTween
 	local scale
 	if not noScale then
 		local wrapper = create("Frame", {
@@ -267,8 +268,12 @@ local function hoverFx(btn, getRest, noScale, accent)
 			end
 			rest = fx.Hover and rest:Lerp(Color3.new(1, 1, 1), 0.1) or rest
 		end
+
+		if colorTween then
+			colorTween:Cancel()
+		end
 		if animate then
-			tween(btn, { BackgroundColor3 = rest }, t or 0.12)
+			colorTween = tween(btn, { BackgroundColor3 = rest }, t or 0.12)
 		else
 			btn.BackgroundColor3 = rest
 		end
@@ -677,21 +682,20 @@ function Library:_updateScale()
 	self.RescaleToken = (self.RescaleToken or 0) + 1
 	local token = self.RescaleToken
 	task.spawn(function()
-		RunService.Heartbeat:Wait()
-		RunService.Heartbeat:Wait()
 		if token ~= self.RescaleToken or self.Unloaded then
 			return
 		end
 		for _, cat in self.Categories do
 			cat:Refit()
 		end
-		RunService.Heartbeat:Wait()
+
 		if token ~= self.RescaleToken or self.Unloaded then
 			return
 		end
 		for _, cat in self.Categories do
 			cat:Restore()
 		end
+		self:_queueSeparate()
 		self.Rescaling = false
 	end)
 end
@@ -702,9 +706,78 @@ function Library:SetScale(scale)
 	self:_updateScale()
 end
 
--- SetOverlap(true) = panels may be dragged over each other, false = they collide
 function Library:SetOverlap(state)
 	self.AllowOverlap = state and true or false
+	self:_queueSeparate()
+end
+
+-- Moves hand-moved panels that overlap another panel to the nearest free spot.
+-- Panels still in their layout slot are fixed obstacles. The saved fraction is
+-- not touched, so going back to full screen puts everything back.
+function Library:_separate()
+	if self.AllowOverlap then
+		return
+	end
+	local sc = self.UIScale.Scale
+	local view = self.Gui.AbsoluteSize
+	local gap = S(8) * sc
+	local rects = {}
+
+	local function hits(x, y, w, h)
+		for _, r in rects do
+			if x < r.x + r.w - EPS and x + w > r.x + EPS and y < r.y + r.h - EPS and y + h > r.y + EPS then
+				return r
+			end
+		end
+	end
+
+	for _, cat in self.Categories do
+		if not cat.Moved then
+			local x, y, w, h = cat:GetRect()
+			table.insert(rects, { x = x, y = y, w = w, h = h })
+		end
+	end
+
+	for _, cat in self.Categories do
+		if cat.Moved then
+			local x, y, w, h = cat:GetRect()
+			local blocker = hits(x, y, w, h)
+			if blocker then
+				local spots = {
+					Vector2.new(blocker.x + blocker.w + gap, y),
+					Vector2.new(blocker.x - w - gap, y),
+					Vector2.new(x, blocker.y + blocker.h + gap),
+					Vector2.new(x, blocker.y - h - gap),
+				}
+				for _, spot in spots do
+					local sx = math.clamp(spot.X, 0, math.max(0, view.X - w))
+					local sy = math.clamp(spot.Y, 0, math.max(0, view.Y - h))
+					if not hits(sx, sy, w, h) then
+						local p = cat.Panel.Position
+						cat.Panel.Position = UDim2.new(p.X.Scale, p.X.Offset + (sx - x) / sc, p.Y.Scale, p.Y.Offset + (sy - y) / sc)
+						x, y = sx, sy
+						break
+					end
+				end
+			end
+			table.insert(rects, { x = x, y = y, w = w, h = h })
+		end
+	end
+end
+
+-- Runs _separate once the layout has settled. Roblox updates AbsolutePosition a
+-- frame late, so reading it right after moving a panel would give stale values.
+function Library:_queueSeparate()
+	if self.AllowOverlap then
+		return
+	end
+	self.SeparateToken = (self.SeparateToken or 0) + 1
+	local token = self.SeparateToken
+	task.spawn(function()
+		if token == self.SeparateToken and not self.Unloaded and not self.Dragging then
+			self:_separate()
+		end
+	end)
 end
 
 -- Moves a (w x h) rectangle from (fx, fy) towards (tx, ty) and stops it against
@@ -2544,7 +2617,7 @@ function Category:CreateInterfaceModule(opts)
 	local lib = self.Library
 	local module = self:CreateModule({
 		Name = opts.Name or "Interface",
-		Description = "Colours, rainbow, gradient and scaling of this UI.",
+		Description = "Edit the interface's colors and gradients",
 		Selectable = false,
 	})
 
