@@ -9,6 +9,9 @@
 	  * a hand-moved panel remembers its place as a FRACTION of the screen, so resizing the window and
 	    going back to full screen puts it back exactly where it was (clamping never overwrites that memory)
 	- Left click a module = toggle | Right click = expand/collapse settings (instant, no animation)
+	  A module with no settings has no arrow and never opens an empty settings frame.
+	- Mouse: while the menu is open a hidden Modal button keeps the mouse free in first person / shift lock
+	  (switched on and off with Library:Toggle).
 	- Non-selectable modules: CreateModule({ Selectable = false }) -> no toggle, no green, no bind pill,
 	  left click just expands / collapses the settings (used by the Configs and Interface modules)
 	- Click the little bind pill on a module, then press a key (Esc/Backspace clears)
@@ -393,6 +396,17 @@ function Library.new(config)
 	gui.Parent = gethui and gethui() or game:GetService("CoreGui")
 	self.Gui = gui
 
+	-- A GuiButton with Modal = true frees the mouse (first person / shift lock) while it is active.
+	-- It has no size and no background, so it never takes a click; Library:Toggle switches it with the menu.
+	self.ModalButton = create("TextButton", {
+		Name = "Modal",
+		BackgroundTransparency = 1,
+		Text = "",
+		Size = UDim2.fromOffset(0, 0),
+		Modal = false,
+		Parent = gui,
+	})
+
 	-- Blur backdrop (image based, NOT a BlurEffect/UIBlur) --------------
 	local blur
 	if self.BlurImage ~= "" then
@@ -457,7 +471,7 @@ function Library.new(config)
 		BackgroundTransparency = 1,
 		AnchorPoint = Vector2.new(1, 1),
 		Position = UDim2.new(1, -S(18), 1, -S(18)),
-		Size = UDim2.fromOffset(S(285), 0),
+		Size = UDim2.fromOffset(S(320), 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		ZIndex = 5,
 		Parent = gui,
@@ -585,6 +599,7 @@ function Library:Toggle(state)
 	end
 	self.Visible = state
 	self.Holder.Visible = state
+	self.ModalButton.Modal = state
 	self:_hideTip()
 
 	local blur = self.Blur
@@ -624,6 +639,7 @@ function Library:SendAndUnload(o)
 	self.Listening = nil
 	self.Visible = false
 	self.Holder.Visible = false
+	self.ModalButton.Modal = false
 	self:_hideTip()
 	if self.Blur:IsA("ImageLabel") then
 		tween(self.Blur, { ImageTransparency = 1 }, 0.25)
@@ -976,7 +992,7 @@ function Library:Notify(o)
 		accent = Theme.Error
 	end
 
-	local width, height = S(285), S(84)
+	local width, height = S(320), S(94)
 	local offscreen = width + S(40)
 
 	self.NotifCount += 1
@@ -1011,29 +1027,29 @@ function Library:Notify(o)
 		Dynamic = true,
 		Text = o.Title or "Notification",
 		Font = Theme.FontBold,
-		TextSize = S(23),
-		Position = UDim2.fromOffset(S(14), S(7)),
-		Size = UDim2.new(1, -S(28), 0, S(28)),
+		TextSize = S(25),
+		Position = UDim2.fromOffset(S(14), S(8)),
+		Size = UDim2.new(1, -S(28), 0, S(30)),
 		TextTruncate = Enum.TextTruncate.AtEnd,
 		Parent = card,
 	})
 	newText({
 		Dynamic = true,
 		Text = o.Text or "",
-		TextSize = S(14),
+		TextSize = S(15),
 		TextColor3 = Theme.SubText,
 		TextWrapped = true,
 		TextYAlignment = Enum.TextYAlignment.Top,
-		Position = UDim2.fromOffset(S(14), S(36)),
-		Size = UDim2.new(1, -S(28), 0, S(34)),
+		Position = UDim2.fromOffset(S(14), S(39)),
+		Size = UDim2.new(1, -S(28), 0, S(38)),
 		TextTruncate = Enum.TextTruncate.AtEnd,
 		Parent = card,
 	})
 	local barBack = create("Frame", {
 		BackgroundColor3 = Theme.Track,
 		BorderSizePixel = 0,
-		Position = UDim2.new(0, 0, 1, -S(4)),
-		Size = UDim2.new(1, 0, 0, S(4)),
+		Position = UDim2.new(0, 0, 1, -S(5)),
+		Size = UDim2.new(1, 0, 0, S(5)),
 		Parent = card,
 	})
 	local bar = create("Frame", {
@@ -1359,13 +1375,12 @@ end
 -- Keybind row (used by CreateKeybind options)
 ---------------------------------------------------------------------
 local function addBindRow(module, name, get, set, description)
-	module.Order += 1
 	local btn = create("TextButton", {
 		Name = name .. "Bind",
 		AutoButtonColor = false,
 		Text = "",
 		Size = UDim2.new(1, 0, 0, S(32)),
-		LayoutOrder = module.Order,
+		LayoutOrder = module:_nextOrder(),
 		Parent = module.Settings,
 	}, { corner(S(8)) })
 	btn.BackgroundColor3 = Theme.Option
@@ -1586,6 +1601,7 @@ function Category:CreateModule(opts)
 	module.Container = container
 	module.Button = button
 	module.Settings = settings
+	module.Arrow = arrow
 
 	local function refreshBind()
 		bindPill.Text = module.Bind and module.Bind.Name or "None"
@@ -1608,8 +1624,7 @@ function Category:CreateModule(opts)
 	function module:SetExpanded(state)
 		self.Expanded = state
 		lib:_hideTip()
-		arrow.Rotation = state and 90 or 0
-		settings.Visible = state
+		self:_refreshSettings()
 	end
 
 	function module:SetBind(key)
@@ -1687,7 +1702,18 @@ end
 ---------------------------------------------------------------------
 function Module:_nextOrder()
 	self.Order += 1
+	self:_refreshSettings() -- the first option makes the arrow / settings frame available
 	return self.Order
+end
+
+-- The settings frame and the arrow only exist for a module that has at least one option,
+-- so a module without any settings never opens an empty frame. Expanded keeps the wanted
+-- state, so Expanded = true shows up as soon as the first option is added.
+function Module:_refreshSettings()
+	local has = self.Order > 0
+	self.Arrow.Visible = has
+	self.Arrow.Rotation = (self.Expanded and has) and 90 or 0
+	self.Settings.Visible = self.Expanded and has
 end
 
 function Module:CreateToggle(o)
